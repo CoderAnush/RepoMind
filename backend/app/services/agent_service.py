@@ -135,11 +135,18 @@ class AgentService:
                         batch_chunks.append({**chunk, "content": clean_content})
                         
                         if chunk.get("symbol_name") and len(symbol_metadata_list) < 1000:
-                            symbol_metadata_list.append({
+                            sym_entry = {
                                 "symbol_name": chunk.get("symbol_name"),
                                 "chunk_type": chunk.get("chunk_type"),
-                                "file_path": chunk.get("file_path")
-                            })
+                                "file_path": chunk.get("file_path"),
+                            }
+                            if chunk.get("dependencies"):
+                                sym_entry["dependencies"] = chunk["dependencies"]
+                            if chunk.get("extends"):
+                                sym_entry["extends"] = chunk["extends"]
+                            if chunk.get("decorators"):
+                                sym_entry["decorators"] = chunk["decorators"]
+                            symbol_metadata_list.append(sym_entry)
                             
                     processed_files += 1
                     
@@ -192,6 +199,16 @@ class AgentService:
 
             
             agent_state = AgentOrchestrator.process_repository(repository_id, clone_path, structure_metadata)
+
+            from app.services.architecture_visualizer import ArchitectureVisualizer
+            graph = ArchitectureVisualizer.generate_graph(repository_id, db)
+            graph_data = graph.graph_data or {}
+            structure_metadata["architecture_summary"] = {
+                "node_count": len(graph_data.get("nodes", [])),
+                "edge_count": len(graph_data.get("edges", [])),
+            }
+            repo.metadata_info = structure_metadata
+            db.commit()
             
             # Save generated documents (README, SETUP guides)
             for doc in agent_state.get("documents", []):

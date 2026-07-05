@@ -1,8 +1,10 @@
+import { useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import type { Repository } from '../../types';
+import ImpactAnalysisPanel from '../../components/ImpactAnalysisPanel';
 import {
   GitBranch, FileText, Code2, BookOpen, Terminal, Sparkles,
-  ExternalLink, Calendar, RefreshCw
+  ExternalLink, Calendar, RefreshCw, X, Zap
 } from 'lucide-react';
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from 'recharts';
 
@@ -13,6 +15,7 @@ interface OutletContext {
 
 export default function RepoOverviewPage() {
   const { repo, refetch } = useOutletContext<OutletContext>();
+  const [impactFile, setImpactFile] = useState<string | null>(null);
 
   // If repo is still processing
   if (repo.status !== 'COMPLETE') {
@@ -238,18 +241,52 @@ export default function RepoOverviewPage() {
       {/* Scanned files list preview */}
       {metadata?.file_list && metadata.file_list.length > 0 && (
         <div className="glass-card p-5 border border-zinc-850 rounded-xl bg-zinc-900/20">
-          <h3 className="text-sm font-bold text-zinc-200 mb-3 flex items-center gap-1.5">
+          <h3 className="text-sm font-bold text-zinc-200 mb-1 flex items-center gap-1.5">
             <Terminal size={14} className="text-emerald-400" />
             Analyzed File Structure
           </h3>
+          <p className="text-[10px] text-zinc-500 mb-3 flex items-center gap-1">
+            <Zap size={11} className="text-violet-400" />
+            Click any file to see impact analysis
+          </p>
           <div className="border border-zinc-800 bg-zinc-950 rounded-lg p-3 max-h-60 overflow-y-auto font-mono text-xs text-zinc-400 space-y-1.5">
             {metadata.file_list.map((file, idx) => (
-              <div key={idx} className="flex items-center gap-2 hover:bg-zinc-900/50 py-0.5 px-1.5 rounded">
+              <button
+                key={idx}
+                type="button"
+                onClick={() => setImpactFile(file)}
+                className="w-full flex items-center gap-2 hover:bg-violet-500/10 hover:text-violet-300 py-0.5 px-1.5 rounded text-left transition-colors cursor-pointer"
+              >
                 <span className="text-zinc-600 font-sans select-none">{idx + 1}.</span>
                 <span className="text-zinc-500">/</span>
-                <span>{file}</span>
-              </div>
+                <span className="truncate">{file}</span>
+              </button>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Impact Analysis slide-over drawer */}
+      {impactFile && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <div
+            className="absolute inset-0 bg-zinc-950/70 backdrop-blur-sm"
+            onClick={() => setImpactFile(null)}
+          />
+          <div className="relative w-full max-w-md bg-zinc-950 border-l border-zinc-800 shadow-2xl overflow-y-auto p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-sm font-bold text-zinc-200 flex items-center gap-2">
+                <Zap size={16} className="text-violet-400" />
+                Impact Analysis
+              </h3>
+              <button
+                onClick={() => setImpactFile(null)}
+                className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-500 hover:text-zinc-300"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <ImpactAnalysisPanel repoId={repo.id} filePath={impactFile} compact />
           </div>
         </div>
       )}

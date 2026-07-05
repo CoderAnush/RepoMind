@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     # API Configuration
     PROJECT_NAME: str = "RepoMind"
     API_V1_STR: str = "/api/v1"
+    APP_ENV: str = Field(default="development")
     SECRET_KEY: str = Field(default="SUPER_SECRET_SECURITY_KEY_FOR_REPOMIND_ENTERPRISE_SaaS_2026")
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
     
@@ -45,10 +46,15 @@ class Settings(BaseSettings):
     # LLM & Embedding Settings
     OPENAI_API_KEY: Optional[str] = None
     ANTHROPIC_API_KEY: Optional[str] = None
-    LLM_PROVIDER: str = Field(default="openai")  # openai or anthropic
-    LLM_MODEL: str = "gpt-4-turbo"
+    GEMINI_API_KEY: Optional[str] = None
+    LLM_PROVIDER: str = Field(default="openai")  # openai, anthropic, or gemini
+    LLM_MODEL: str = Field(default="gpt-4o")
     ANTHROPIC_MODEL: str = "claude-3-5-sonnet-20240620"
+    GEMINI_MODEL: str = "gemini-2.0-flash"
+    GEMINI_API_BASE: str = "https://generativelanguage.googleapis.com/v1beta"
     EMBEDDING_MODEL: str = "text-embedding-3-small"
+    GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
+    EMBEDDING_DIMENSION: int = 1536
 
     # GitHub App Integration
     GITHUB_PERSONAL_ACCESS_TOKEN: Optional[str] = None

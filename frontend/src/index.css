@@ -211,9 +211,57 @@
 
 /* Mermaid diagram overrides */
 .mermaid-wrapper svg {
-  max-width: 100% !important;
+  max-width: none !important;
+  min-width: 480px;
+  max-height: calc(100vh - 220px);
   height: auto !important;
   border-radius: 8px;
+}
+
+.mermaid-wrapper .nodeLabel,
+.mermaid-wrapper .label,
+.mermaid-wrapper .edgeLabel,
+.mermaid-wrapper .cluster-label {
+  font-family: Inter, system-ui, sans-serif !important;
+  font-size: 15px !important;
+  fill: #e4e4e7 !important;
+}
+
+.mermaid-wrapper .edgeLabel {
+  background-color: #18181b !important;
+  padding: 2px 4px;
+}
+
+.mermaid-wrapper .cluster rect {
+  fill: #18181b !important;
+  stroke: #52525b !important;
+}
+
+.mermaid-wrapper .cluster-label {
+  fill: #a1a1aa !important;
+  font-size: 16px !important;
+}
+
+/* React Flow dark theme controls */
+.react-flow__controls {
+  background: #18181b !important;
+  border: 1px solid #3f3f46 !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4) !important;
+}
+
+.react-flow__controls-button {
+  background: #27272a !important;
+  border-bottom: 1px solid #3f3f46 !important;
+  fill: #a1a1aa !important;
+}
+
+.react-flow__controls-button:hover {
+  background: #3f3f46 !important;
+  fill: #e4e4e7 !important;
+}
+
+.react-flow__minimap {
+  background: #18181b !important;
 }
 
 /* Markdown content styles */

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { authService } from '../services/endpoints';
+import { getActiveApiBase, resolveApiBase } from '../services/api';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Sparkles, Mail, Lock, User as UserIcon, ArrowRight, CheckCircle2, AlertCircle } from 'lucide-react';
 
@@ -17,6 +18,26 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const formatAuthError = (err: any, fallback: string): string => {
+    if (!err?.response) {
+      return `Cannot reach the API server (${getActiveApiBase()}). Run docker compose up -d and use http://localhost.`;
+    }
+    const status = err?.response?.status;
+    const detail = err?.response?.data?.detail;
+    if (status === 503) {
+      return typeof detail === 'string'
+        ? detail
+        : 'Authentication service is temporarily unavailable. Check that the database container is healthy.';
+    }
+    if (typeof detail === 'string') return detail;
+    if (Array.isArray(detail)) return detail.map((d: any) => d.msg || String(d)).join(', ');
+    return err?.message || fallback;
+  };
+
+  useEffect(() => {
+    resolveApiBase().catch(() => undefined);
+  }, []);
+
   // Redirect if already authenticated
   const from = (location.state as any)?.from?.pathname || '/dashboard';
   useEffect(() => {
@@ -24,6 +45,26 @@ export default function LoginPage() {
       navigate(from, { replace: true });
     }
   }, [isAuthenticated, authLoading, navigate, from]);
+
+  const startGitHubLogin = async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      await resolveApiBase();
+      const redirectUri = `${window.location.origin}/login`;
+      const { is_mock } = await authService.initiateGitHubLogin(redirectUri);
+      if (is_mock) {
+        await loginWithGitHub('mock_code_octocat');
+        navigate(from, { replace: true });
+        return;
+      }
+      // Real OAuth: browser navigates away; keep loading state
+    } catch (err: any) {
+      console.error(err);
+      setError(formatAuthError(err, 'GitHub authentication failed.'));
+      setLoading(false);
+    }
+  };
 
   // Handle GitHub OAuth callback code or auto-trigger from landing page
   useEffect(() => {
@@ -33,32 +74,23 @@ export default function LoginPage() {
     if (code) {
       setLoading(true);
       setError(null);
-      loginWithGitHub(code)
+      resolveApiBase()
+        .then(() => loginWithGitHub(code))
         .then(() => {
           navigate(from, { replace: true });
         })
         .catch((err: any) => {
           console.error(err);
-          setError(err.response?.data?.detail || err.message || 'GitHub Authentication failed.');
+          setError(formatAuthError(err, 'GitHub authentication failed.'));
         })
         .finally(() => {
           setLoading(false);
         });
     } else if (github === 'true') {
-      setError(null);
-      setLoading(true);
-      const redirectUri = `${window.location.origin}/login`;
-      authService.getGitHubUrl(redirectUri)
-        .then((authData) => {
-          window.location.href = authData.url;
-        })
-        .catch((err: any) => {
-          console.error(err);
-          setError('Failed to initiate GitHub OAuth login.');
-          setLoading(false);
-        });
+      startGitHubLogin();
     }
-  }, [location.search, loginWithGitHub, navigate, from]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.search]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -66,6 +98,7 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
+      await resolveApiBase();
       if (isLogin) {
         await login(email, password);
         navigate(from, { replace: true });
@@ -80,7 +113,7 @@ export default function LoginPage() {
       }
     } catch (err: any) {
       console.error(err);
-      setError(err.response?.data?.detail || err.message || 'Authentication failed. Please check your credentials.');
+      setError(formatAuthError(err, 'Authentication failed. Please check your credentials.'));
     } finally {
       setLoading(false);
     }
@@ -90,28 +123,19 @@ export default function LoginPage() {
     setError(null);
     setLoading(true);
     try {
+      await resolveApiBase();
       await login('demo@repomind.io', 'demouser123!');
       navigate(from, { replace: true });
     } catch (err: any) {
       console.error(err);
-      setError('Failed to log in with demo account.');
+      setError(formatAuthError(err, 'Failed to log in with demo account.'));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleGitHubLogin = async () => {
-    setError(null);
-    setLoading(true);
-    try {
-      const redirectUri = `${window.location.origin}/login`;
-      const authData = await authService.getGitHubUrl(redirectUri);
-      window.location.href = authData.url;
-    } catch (err: any) {
-      console.error(err);
-      setError('Failed to initiate GitHub OAuth login.');
-      setLoading(false);
-    }
+  const handleGitHubLogin = () => {
+    void startGitHubLogin();
   };
 
   return (

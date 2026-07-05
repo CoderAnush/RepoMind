@@ -22,6 +22,9 @@ class RepositoryResponse(RepositoryBase):
     metadata_info: Optional[Dict[str, Any]] = None
     created_at: datetime
     updated_at: datetime
+    security_score: Optional[float] = None
+    quality_score: Optional[float] = None
+    overall_score: Optional[float] = None
 
     class Config:
         from_attributes = True

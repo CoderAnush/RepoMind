@@ -1,0 +1,75 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-repomind}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-securepassword}
+      POSTGRES_DB: ${POSTGRES_DB:-repomind}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - repomind_net
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["uvicorn","app.main:app","--host","0.0.0.0","--port","8000","--proxy-headers"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Use the bundled Postgres service for local Docker Compose (reliable sign-in/dev).
+      # On AWS with external Supabase, set DATABASE_URL in .env and remove this override.
+      DATABASE_URL: postgresql://${POSTGRES_USER:-repomind}:${POSTGRES_PASSWORD:-securepassword}@db:5432/${POSTGRES_DB:-repomind}
+    depends_on:
+      db:
+        condition: service_healthy
+    # Expose API only to internal network; no host port mapping needed
+    # ports:
+    #   - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/').status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - repomind_net
+
+  nginx:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./frontend/dist:/usr/share/nginx/html:ro
+      - ./certs:/etc/letsencrypt:ro
+    depends_on:
+      - api
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+    networks:
+      - repomind_net
+
+volumes:
+  pg_data:
+    driver: local
+
+networks:
+  repomind_net:
+    driver: bridge

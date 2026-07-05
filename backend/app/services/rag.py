@@ -38,14 +38,30 @@ class RAGService:
         # 1b. DB fallback: if Qdrant returned nothing (e.g. in-memory mode), pull from SQLite
         if not matched_chunks:
             try:
-                query_keywords = set(message.lower().split())
-                db_chunks = db.query(CodeChunk).filter(
-                    CodeChunk.repository_id == repository_id
-                ).limit(200).all()
+                import re
+                STOP_WORDS = {
+                    "what", "this", "that", "repo", "code", "file", "mainly", "about", "here", "there", 
+                    "with", "from", "import", "class", "function", "return", "const", "let", "codebase", 
+                    "project", "program", "system", "interface", "where", "when", "how", "who", "why", 
+                    "which", "does", "doing", "done", "make", "made", "some", "any", "all", "each", "every",
+                    "these", "those", "their", "them", "they", "your", "mine", "ours", "hers", "his", "its",
+                    "about", "mainly", "repository", "codebase", "tell", "me", "about", "explain", "describe"
+                }
+                query_keywords = {re.sub(r'[^a-z0-9_]', '', w) for w in message.lower().split()}
+                query_keywords = {w for w in query_keywords if len(w) > 3 and w not in STOP_WORDS}
+                
+                db_chunks = []
+                if query_keywords:
+                    from sqlalchemy import or_
+                    filters = [CodeChunk.content.ilike(f"%{w}%") for w in query_keywords]
+                    db_chunks = db.query(CodeChunk).filter(
+                        CodeChunk.repository_id == repository_id,
+                        or_(*filters)
+                    ).limit(20).all()
                 # Score by keyword overlap
                 scored = []
                 for c in db_chunks:
-                    content_words = set((c.content or "").lower().split())
+                    content_words = {re.sub(r'[^a-z0-9_]', '', w) for w in (c.content or "").lower().split()}
                     overlap = len(query_keywords & content_words)
                     scored.append((overlap, c))
                 scored.sort(key=lambda x: x[0], reverse=True)

@@ -1,3 +1,4 @@
+import os
 import uvicorn
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
@@ -17,29 +18,90 @@ from app.api.v1.collaboration import router as collab_router
 # Setup structured logging
 setup_logging()
 
-# Auto-create SQLAlchemy Database tables at startup
-try:
-    logger.info("Initializing relational database tables...")
-    Base.metadata.create_all(bind=engine)
-    logger.info("Database tables initialized successfully.")
-except Exception as e:
-    logger.error(f"Error creating database tables at startup: {str(e)}", exc_info=True)
+
+def _run_db_startup() -> None:
+    """Apply Alembic migrations then ensure tables exist."""
+    alembic_ini = os.path.join(os.path.dirname(__file__), "..", "alembic.ini")
+    if os.path.exists(alembic_ini):
+        try:
+            from alembic.config import Config
+            from alembic import command
+
+            logger.info("Running database migrations...")
+            alembic_cfg = Config(alembic_ini)
+            command.upgrade(alembic_cfg, "head")
+            logger.info("Database migrations applied successfully.")
+        except Exception as e:
+            logger.error(f"Error running database migrations at startup: {e}", exc_info=True)
+            raise
+
+    try:
+        logger.info("Initializing relational database tables...")
+        Base.metadata.create_all(bind=engine)
+        logger.info("Database tables initialized successfully.")
+    except Exception as e:
+        logger.error(f"Error creating database tables at startup: {e}", exc_info=True)
+        raise
+
+
+_run_db_startup()
+
+
+def _ensure_demo_account() -> None:
+    """Create demo user + sample repo so demo login is instant."""
+    from app.core.database import SessionLocal
+    from app.models.user import User
+    from app.core.security import get_password_hash
+    from app.api.v1.auth import seed_demo_data
+
+    db = SessionLocal()
+    try:
+        demo = db.query(User).filter(User.email == "demo@repomind.io").first()
+        if not demo:
+            demo = User(
+                id="demo-user-uuid-123456",
+                email="demo@repomind.io",
+                hashed_password=get_password_hash("demouser123!"),
+                full_name="Demo User",
+                role="DEVELOPER",
+                is_active=True,
+            )
+            db.add(demo)
+            db.commit()
+            db.refresh(demo)
+            logger.info("[Startup] Demo user created.")
+        seed_demo_data(db, demo.id)
+    except Exception as e:
+        logger.warning(f"[Startup] Demo account seed skipped: {e}")
+    finally:
+        db.close()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup / shutdown lifecycle hook."""
-    # ── Qdrant startup diagnostics ──────────────────────────────────────────
+    _ensure_demo_account()
+
+    logger.info("[Startup] Validating LLM providers...")
+    try:
+        from app.services.llm_provider import LLMProviderService
+        LLMProviderService.validate_llm_at_startup()
+    except Exception as e:
+        if settings.APP_ENV == "production":
+            logger.error(f"[Startup] LLM validation failed: {e}")
+            raise
+        logger.warning(f"[Startup] LLM validation skipped in non-production: {e}")
+
     logger.info("[Startup] Initializing Qdrant connection...")
     try:
         from app.services.vector_db import VectorDBService
-        svc = VectorDBService()          # triggers _build_qdrant_client + logs
+        svc = VectorDBService()
         collections = svc.get_collection_names()
         logger.info(f"[Startup] Qdrant ready. Collections: {collections}")
     except Exception as e:
         logger.error(f"[Startup] Qdrant initialization failed: {e}")
     yield
-    # (shutdown hooks can go here if needed)
+
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -54,7 +116,10 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
+        "http://localhost",
+        "http://localhost:80",
         "http://localhost:3000",
+        "http://127.0.0.1",
         "http://127.0.0.1:3000",
         "https://repomind-beige.vercel.app"
     ],
@@ -93,5 +158,4 @@ def health_check():
     }
 
 if __name__ == "__main__":
-    # Start ASGI Server
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

@@ -1,10 +1,69 @@
 import os
 import re
-from typing import Dict, Any, List, Set, Tuple
+from typing import Dict, Any, List, Set, Tuple, Optional
 from sqlalchemy.orm import Session
 from app.models.document import CodeChunk
 
+
+CAPABILITY_RULES: List[Tuple[str, str, List[str]]] = [
+    ("login", "Login", ["login", "signin", "sign_in", "authenticate", "access_token", "oauth2"]),
+    ("jwt", "JWT Validation", ["jwt", "jose", "bearer", "decode_token", "verify_token", "oauth2passwordbearer", "pyjwt"]),
+    ("middleware", "Middleware", ["middleware", "depends(", "@app.middleware", "before_request", "after_request"]),
+    ("api_routes", "API Routes", ["@router.", "@app.get", "@app.post", "@app.put", "@app.delete", "api_endpoint"]),
+    ("registration", "User Registration", ["register", "signup", "sign_up", "create_user"]),
+    ("database", "Database / Models", ["sqlalchemy", "session", "column(", "declarative_base", "relationship("]),
+    ("external_apis", "External APIs", ["openai", "httpx", "requests.", "axios", "github", "anthropic"]),
+]
+
+
 class KnowledgeGraphService:
+    @classmethod
+    def _build_import_resolver(cls, file_paths: List[str]) -> Dict[str, str]:
+        resolver: Dict[str, str] = {}
+        for file_path in file_paths:
+            norm = file_path.replace("\\", "/")
+            dot_path = norm.replace(".py", "").replace(".ts", "").replace(".tsx", "").replace("/", ".")
+            resolver[dot_path] = norm
+            parts = dot_path.split(".")
+            for i in range(len(parts)):
+                suffix = ".".join(parts[i:])
+                if len(suffix) > 2:
+                    resolver[suffix] = norm
+            base = os.path.basename(norm)
+            if base not in resolver:
+                resolver[base] = norm
+        return resolver
+
+    @classmethod
+    def _resolve_import(cls, imp: str, resolver: Dict[str, str]) -> Optional[str]:
+        if imp in resolver:
+            return resolver[imp]
+        for token in imp.split("."):
+            if len(token) > 3 and token in resolver:
+                return resolver[token]
+        clean = imp.replace(".", "/")
+        for path in resolver.values():
+            if clean in path or path.endswith(f"{clean}.py"):
+                return path
+        return None
+
+    @classmethod
+    def normalize_file_path(cls, requested: str, known_paths: List[str]) -> Optional[str]:
+        req = requested.replace("\\", "/").strip().lstrip("/")
+        if not known_paths:
+            return req if req else None
+        normalized = [p.replace("\\", "/") for p in known_paths]
+        if req in normalized:
+            return req
+        for p in normalized:
+            if p.endswith(req) or p.endswith(f"/{req}"):
+                return p
+        basename = os.path.basename(req)
+        matches = [p for p in normalized if os.path.basename(p) == basename]
+        if len(matches) == 1:
+            return matches[0]
+        return None
+
     @classmethod
     def build_graph(cls, repository_id: str, db: Session) -> Dict[str, Any]:
         """
@@ -56,10 +115,12 @@ class KnowledgeGraphService:
 
         # Pre-filter lists to avoid inner loop overhead
         file_nodes = [k for k, v in nodes.items() if v["type"] == "file"]
+        import_resolver = cls._build_import_resolver(file_nodes)
         symbol_targets = {
             k: v for k, v in nodes.items()
             if v["type"] in ["class", "function", "service", "model"]
         }
+        seen_import_edges: Set[str] = set()
 
         # 2. Extract relationships: Routes, Calls, Uses, Imports
         for chunk in chunks:
@@ -78,15 +139,18 @@ class KnowledgeGraphService:
                             "type": "routes_to"
                         })
 
-                # Extract imports and build File -> Imports -> File edges
+                # Extract imports using import resolver
                 if chunk.dependencies:
+                    src = chunk.file_path.replace("\\", "/")
                     for imp in chunk.dependencies:
-                        clean_imp = imp.replace(".", "/").replace("\\", "/")
-                        for other_file in file_nodes:
-                            if clean_imp in other_file:
+                        matched = cls._resolve_import(imp, import_resolver)
+                        if matched and matched != src:
+                            key = f"{src}->{matched}"
+                            if key not in seen_import_edges:
+                                seen_import_edges.add(key)
                                 edges.append({
-                                    "source": chunk.file_path,
-                                    "target": other_file,
+                                    "source": src,
+                                    "target": matched,
                                     "type": "imports"
                                 })
 
@@ -262,3 +326,133 @@ class KnowledgeGraphService:
             dfs(start, 0)
             
         return path
+
+    @classmethod
+    def _reverse_dependents(cls, graph: Dict[str, Any], file_path: str, max_depth: int = 2) -> Tuple[List[str], int]:
+        """BFS on reversed import edges; returns (direct dependents, transitive count)."""
+        direct: Set[str] = set()
+        all_reachable: Set[str] = set()
+        queue: List[Tuple[str, int]] = [(file_path, 0)]
+        visited: Set[str] = {file_path}
+
+        while queue:
+            node, depth = queue.pop(0)
+            for edge in graph["edges"]:
+                if edge["type"] != "imports" or edge["target"] != node:
+                    continue
+                src = edge["source"]
+                if src in visited:
+                    continue
+                visited.add(src)
+                all_reachable.add(src)
+                if depth == 0:
+                    direct.add(src)
+                if depth + 1 < max_depth:
+                    queue.append((src, depth + 1))
+
+        return sorted(direct), len(all_reachable)
+
+    @classmethod
+    def _detect_capabilities(cls, text: str, chunk_types: Set[str]) -> List[Dict[str, str]]:
+        text_lower = text.lower()
+        found: List[Dict[str, str]] = []
+        for cap_id, label, signals in CAPABILITY_RULES:
+            for sig in signals:
+                if sig in text_lower or (cap_id == "api_routes" and "api_endpoint" in chunk_types):
+                    evidence = sig if sig != "api_endpoint" else "api_endpoint symbols"
+                    found.append({"id": cap_id, "label": label, "evidence": evidence})
+                    break
+        return found
+
+    @classmethod
+    def _parse_routes_from_chunks(cls, chunks: List[CodeChunk]) -> List[Dict[str, str]]:
+        routes: List[Dict[str, str]] = []
+        seen: Set[str] = set()
+        for chunk in chunks:
+            if not chunk.symbol_name:
+                continue
+            method = "GET"
+            path_str = ""
+            for line in (chunk.content or "").splitlines():
+                if "@router." in line or "@app." in line:
+                    match = re.search(r'\.(get|post|put|delete|patch)\(\s*["\']([^"\']+)["\']', line, re.I)
+                    if match:
+                        method = match.group(1).upper()
+                        path_str = match.group(2)
+                        break
+            key = f"{method}:{path_str}:{chunk.symbol_name}"
+            if key in seen:
+                continue
+            seen.add(key)
+            if chunk.chunk_type == "api_endpoint" or path_str or "@router" in (chunk.content or "").lower():
+                routes.append({
+                    "method": method,
+                    "path": path_str or f"/{chunk.symbol_name}",
+                    "handler": chunk.symbol_name,
+                })
+        return routes
+
+    @classmethod
+    def get_file_impact(cls, repository_id: str, file_path: str, db: Session) -> Dict[str, Any]:
+        """
+        Analyze blast radius of a single file: capabilities, routes, dependent files.
+        """
+        chunks = db.query(CodeChunk).filter(CodeChunk.repository_id == repository_id).all()
+        if not chunks:
+            raise ValueError("No indexed chunks for repository")
+
+        known_paths = list({c.file_path.replace("\\", "/") for c in chunks})
+        resolved = cls.normalize_file_path(file_path, known_paths)
+        if not resolved:
+            raise ValueError(f"File not found in indexed repository: {file_path}")
+
+        graph = cls.build_graph(repository_id, db)
+        file_chunks = [c for c in chunks if c.file_path.replace("\\", "/") == resolved]
+
+        combined_text = "\n".join(c.content or "" for c in file_chunks)
+        chunk_types = {c.chunk_type for c in file_chunks}
+        symbols = [
+            {"name": c.symbol_name, "type": c.chunk_type}
+            for c in file_chunks if c.symbol_name
+        ]
+
+        capabilities = cls._detect_capabilities(combined_text, chunk_types)
+        routes = cls._parse_routes_from_chunks(file_chunks)
+
+        if routes and not any(c["id"] == "api_routes" for c in capabilities):
+            capabilities.append({"id": "api_routes", "label": "API Routes", "evidence": f"{len(routes)} route(s)"})
+
+        direct_dependents, transitive_count = cls._reverse_dependents(graph, resolved, max_depth=2)
+
+        export_names = {s["name"] for s in symbols if s["name"]}
+        basename = os.path.basename(resolved).replace(".py", "").replace(".ts", "")
+        for dep_path in direct_dependents[:10]:
+            dep_chunks = [c for c in chunks if c.file_path.replace("\\", "/") == dep_path]
+            dep_text = "\n".join(c.content or "" for c in dep_chunks).lower()
+            if basename in dep_text or any(n.lower() in dep_text for n in export_names if n):
+                extra = cls._detect_capabilities(dep_text, {c.chunk_type for c in dep_chunks})
+                existing_ids = {c["id"] for c in capabilities}
+                for cap in extra:
+                    if cap["id"] not in existing_ids:
+                        cap["evidence"] = f"propagates via {os.path.basename(dep_path)}"
+                        capabilities.append(cap)
+                        existing_ids.add(cap["id"])
+
+        cap_labels = [c["label"] for c in capabilities]
+        summary_parts = []
+        if cap_labels:
+            summary_parts.append(", ".join(cap_labels[:4]))
+        summary_parts.append(f"{transitive_count} dependent file(s)")
+        downstream_summary = "; ".join(summary_parts)
+
+        return {
+            "file_path": resolved,
+            "file_name": os.path.basename(resolved),
+            "capabilities": capabilities,
+            "routes": routes,
+            "symbols": symbols[:30],
+            "dependent_files": direct_dependents[:50],
+            "dependent_file_count": len(direct_dependents),
+            "transitive_dependent_count": transitive_count,
+            "downstream_summary": downstream_summary,
+        }

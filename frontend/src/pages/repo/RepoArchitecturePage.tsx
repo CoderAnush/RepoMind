@@ -7,6 +7,8 @@ import ReactFlow, {
   MiniMap,
   useNodesState,
   useEdgesState,
+  useReactFlow,
+  ReactFlowProvider,
   MarkerType,
   Handle,
   Position,
@@ -15,9 +17,10 @@ import ReactFlow, {
 import 'reactflow/dist/style.css';
 import dagre from 'dagre';
 import { architectureService } from '../../services/endpoints';
+import ImpactAnalysisPanel from '../../components/ImpactAnalysisPanel';
 import {
   Network, Search, SlidersHorizontal, Globe, Database,
-  Cpu, FileCode, HelpCircle, Activity
+  Cpu, FileCode, HelpCircle, Activity, Zap
 } from 'lucide-react';
 
 // Custom custom node component
@@ -70,19 +73,19 @@ const ArchitectureNode = ({ data, selected }: NodeProps) => {
       <Handle type="target" position={Position.Top} className="w-1.5 h-1.5 bg-zinc-700 border-none" />
       <div className="flex flex-col gap-1.5">
         <div className="flex justify-between items-center gap-2">
-          <span className={`text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md border flex items-center gap-1 ${getBadgeColor()}`}>
+          <span className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md border flex items-center gap-1 ${getBadgeColor()}`}>
             {getIcon()}
             {data.type}
           </span>
           {data.properties?.method && (
-            <span className="text-[8px] font-extrabold font-mono text-zinc-400 bg-zinc-800 px-1 py-0.5 rounded">
+            <span className="text-[10px] font-extrabold font-mono text-zinc-400 bg-zinc-800 px-1 py-0.5 rounded">
               {data.properties.method}
             </span>
           )}
         </div>
-        <div className="text-xs font-bold text-zinc-200 truncate">{data.label}</div>
+        <div className="text-xs font-bold text-zinc-200 line-clamp-2 leading-snug" title={data.label}>{data.label}</div>
         {data.properties?.file_path && (
-          <div className="text-[9px] text-zinc-500 truncate font-mono">{data.properties.file_path}</div>
+          <div className="text-[10px] text-zinc-500 truncate font-mono" title={data.properties.file_path}>{data.properties.file_path}</div>
         )}
       </div>
       <Handle type="source" position={Position.Bottom} className="w-1.5 h-1.5 bg-zinc-700 border-none" />
@@ -94,16 +97,28 @@ const nodeTypes = {
   architectureNode: ArchitectureNode,
 };
 
-// Dagre Layout config
-const dagreGraph = new dagre.graphlib.Graph();
-dagreGraph.setDefaultEdgeLabel(() => ({}));
+const NODE_DIMENSIONS: Record<string, { width: number; height: number }> = {
+  frontend: { width: 240, height: 90 },
+  route: { width: 220, height: 85 },
+  service: { width: 230, height: 90 },
+  model: { width: 220, height: 85 },
+  database: { width: 240, height: 90 },
+  external: { width: 240, height: 90 },
+  module: { width: 210, height: 80 },
+};
+
+const getNodeSize = (nodeType: string) =>
+  NODE_DIMENSIONS[nodeType] ?? { width: 220, height: 85 };
 
 const getLayoutedElements = (nodes: any[], edges: any[], direction = 'TB') => {
+  const dagreGraph = new dagre.graphlib.Graph();
+  dagreGraph.setDefaultEdgeLabel(() => ({}));
   const isHorizontal = direction === 'LR';
-  dagreGraph.setGraph({ rankdir: direction });
+  dagreGraph.setGraph({ rankdir: direction, nodesep: 60, ranksep: 80 });
 
   nodes.forEach((node) => {
-    dagreGraph.setNode(node.id, { width: 220, height: 80 });
+    const size = getNodeSize(node.data?.type ?? 'module');
+    dagreGraph.setNode(node.id, { width: size.width, height: size.height });
   });
 
   edges.forEach((edge) => {
@@ -113,14 +128,15 @@ const getLayoutedElements = (nodes: any[], edges: any[], direction = 'TB') => {
   dagre.layout(dagreGraph);
 
   const layoutedNodes = nodes.map((node) => {
+    const size = getNodeSize(node.data?.type ?? 'module');
     const nodeWithPosition = dagreGraph.node(node.id);
     return {
       ...node,
       targetPosition: isHorizontal ? Position.Left : Position.Top,
       sourcePosition: isHorizontal ? Position.Right : Position.Bottom,
       position: {
-        x: nodeWithPosition.x - 110,
-        y: nodeWithPosition.y - 40,
+        x: nodeWithPosition.x - size.width / 2,
+        y: nodeWithPosition.y - size.height / 2,
       },
     };
   });
@@ -128,11 +144,21 @@ const getLayoutedElements = (nodes: any[], edges: any[], direction = 'TB') => {
   return { nodes: layoutedNodes, edges };
 };
 
-export default function RepoArchitecturePage() {
+function FitViewOnChange({ trigger }: { trigger: string }) {
+  const { fitView } = useReactFlow();
+  useEffect(() => {
+    const timer = setTimeout(() => fitView({ padding: 0.15, duration: 250 }), 50);
+    return () => clearTimeout(timer);
+  }, [trigger, fitView]);
+  return null;
+}
+
+function ArchitectureFlowInner() {
   const { id } = useParams<{ id: string }>();
   const [direction, setDirection] = useState<'TB' | 'LR'>('TB');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedNode, setSelectedNode] = useState<any>(null);
+  const [showImpact, setShowImpact] = useState(false);
   
   // Layer filters state
   const [activeLayers, setActiveLayers] = useState<Record<string, boolean>>({
@@ -187,10 +213,10 @@ export default function RepoArchitecturePage() {
         target: e.target,
         animated: true,
         type: 'default',
-        style: { stroke: '#27272a', strokeWidth: 1.5 },
+        style: { stroke: '#71717a', strokeWidth: 1.5 },
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: '#27272a',
+          color: '#71717a',
         },
       }));
 
@@ -236,7 +262,7 @@ export default function RepoArchitecturePage() {
         ...node,
         style: {
           ...node.style,
-          opacity: isMatch && isHighlighted ? 1 : 0.25,
+          opacity: isMatch && isHighlighted ? 1 : 0.5,
           boxShadow: isMatch && searchQuery ? '0 0 16px rgba(139, 92, 246, 0.4)' : undefined,
         },
       };
@@ -250,12 +276,12 @@ export default function RepoArchitecturePage() {
         animated: isPath || edge.animated,
         style: {
           ...edge.style,
-          stroke: isPath ? '#8b5cf6' : hoveredNodeId ? '#27272a' : '#52525b',
+          stroke: isPath ? '#a78bfa' : hoveredNodeId ? '#52525b' : '#71717a',
           strokeWidth: isPath ? 2.5 : 1.5,
         },
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: isPath ? '#8b5cf6' : hoveredNodeId ? '#27272a' : '#52525b',
+          color: isPath ? '#a78bfa' : hoveredNodeId ? '#52525b' : '#71717a',
         },
       };
     });
@@ -265,6 +291,7 @@ export default function RepoArchitecturePage() {
 
   const onNodeClick = useCallback((_: any, node: any) => {
     setSelectedNode(node);
+    setShowImpact(false);
   }, []);
 
   const toggleLayer = (layer: string) => {
@@ -404,10 +431,10 @@ export default function RepoArchitecturePage() {
             onNodeClick={onNodeClick}
             onNodeMouseEnter={(_, node) => setHoveredNodeId(node.id)}
             onNodeMouseLeave={() => setHoveredNodeId(null)}
-            fitView
             minZoom={0.2}
             maxZoom={1.5}
           >
+            <FitViewOnChange trigger={`${direction}-${nodes.length}-${edges.length}-${Object.values(activeLayers).join('')}`} />
             <Background color="#27272a" gap={16} size={1} />
             <Controls className="bg-zinc-900 border border-zinc-800 rounded-lg overflow-hidden shadow-xl" />
             <MiniMap
@@ -471,10 +498,40 @@ export default function RepoArchitecturePage() {
                   </pre>
                 </div>
               )}
+
+              {selectedNode.data.properties?.file_path && (
+                <div className="pt-2">
+                  <button
+                    onClick={() => setShowImpact(!showImpact)}
+                    className="w-full py-2 px-3 text-xs font-semibold rounded-lg border border-violet-500/30 bg-violet-500/10 text-violet-400 hover:bg-violet-500/20 flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Zap size={13} />
+                    {showImpact ? 'Hide Impact Analysis' : 'View Impact Analysis'}
+                  </button>
+                </div>
+              )}
+
+              {showImpact && selectedNode.data.properties?.file_path && id && (
+                <div className="pt-4 border-t border-zinc-850">
+                  <ImpactAnalysisPanel
+                    repoId={id}
+                    filePath={selectedNode.data.properties.file_path}
+                    compact
+                  />
+                </div>
+              )}
             </div>
           </div>
         )}
       </div>
     </div>
+  );
+}
+
+export default function RepoArchitecturePage() {
+  return (
+    <ReactFlowProvider>
+      <ArchitectureFlowInner />
+    </ReactFlowProvider>
   );
 }

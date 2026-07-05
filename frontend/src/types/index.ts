@@ -24,6 +24,9 @@ export interface Repository {
   owner_id: string;
   metadata_info?: RepositoryMetadata;
   created_at: string;
+  security_score?: number;
+  quality_score?: number;
+  overall_score?: number;
 }
 
 export interface RepositoryMetadata {
@@ -51,7 +54,7 @@ export interface Documentation {
 export interface Diagram {
   id: string;
   repository_id: string;
-  diagram_type: 'ARCHITECTURE' | 'CLASS' | 'SEQUENCE' | 'DEPENDENCY';
+  diagram_type: 'ARCHITECTURE' | 'CLASS' | 'SEQUENCE' | 'DEPENDENCY' | 'COMPONENT' | 'DATA_MODEL' | 'DEPLOYMENT' | 'API_MAP';
   format: string;
   code: string;
   created_at: string;
@@ -144,7 +147,7 @@ export interface QdrantHealth {
 
 export type RepoStatus = Repository['status'];
 
-export type DiagramType = 'ARCHITECTURE' | 'CLASS' | 'SEQUENCE' | 'DEPENDENCY';
+export type DiagramType = 'ARCHITECTURE' | 'CLASS' | 'SEQUENCE' | 'DEPENDENCY' | 'COMPONENT' | 'DATA_MODEL' | 'DEPLOYMENT' | 'API_MAP';
 
 export type ReportType = 'SECURITY' | 'QUALITY';
 
@@ -155,4 +158,33 @@ export interface PaginatedResponse<T> {
   total: number;
   page: number;
   size: number;
+}
+
+export interface ImpactCapability {
+  id: string;
+  label: string;
+  evidence: string;
+}
+
+export interface ImpactRoute {
+  method: string;
+  path: string;
+  handler: string;
+}
+
+export interface ImpactSymbol {
+  name: string;
+  type: string;
+}
+
+export interface FileImpact {
+  file_path: string;
+  file_name: string;
+  capabilities: ImpactCapability[];
+  routes: ImpactRoute[];
+  symbols: ImpactSymbol[];
+  dependent_files: string[];
+  dependent_file_count: number;
+  transitive_dependent_count: number;
+  downstream_summary: string;
 }

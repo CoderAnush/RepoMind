@@ -9,6 +9,7 @@ from app.models.user import User
 from app.models.repository import Repository
 from app.models.document import GeneratedDocumentation
 from app.models.analysis import Diagram, Report
+from app.utils.mermaid_sanitize import repair_mermaid_code
 
 router = APIRouter()
 
@@ -69,7 +70,7 @@ def get_diagrams(
             "id": d.id,
             "diagram_type": d.diagram_type,
             "format": d.format,
-            "code": d.code,
+            "code": repair_mermaid_code(d.code or "", d.diagram_type),
             "created_at": d.created_at
         }
         for d in diagrams
@@ -142,7 +143,7 @@ def export_diagram_svg(
     try:
         # Encode diagram code to base64
         encoded = base64.b64encode(diagram.code.encode("utf-8")).decode("utf-8")
-        url = f"https://mermaid.ink/svg/{encoded}"
+        url = f"https://mermaid.ink/svg/{encoded}?theme=dark&bgColor=09090b"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req) as resp:
             svg_data = resp.read()
@@ -182,7 +183,7 @@ def export_diagram_png(
     try:
         # Encode diagram code to base64
         encoded = base64.b64encode(diagram.code.encode("utf-8")).decode("utf-8")
-        url = f"https://mermaid.ink/img/{encoded}"
+        url = f"https://mermaid.ink/img/{encoded}?theme=dark&bgColor=09090b"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req) as resp:
             png_data = resp.read()

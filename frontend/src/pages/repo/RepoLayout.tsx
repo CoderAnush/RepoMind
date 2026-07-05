@@ -6,7 +6,7 @@ import {
   Layout, FileText, Network, ShieldCheck, BarChart2,
   MessageSquare, ChevronLeft, GitBranch, RefreshCw, AlertCircle,
   Cpu, TrendingUp, Layers, Bookmark, StickyNote,
-  FileBarChart, Activity, GitCompare
+  FileBarChart, Activity, GitCompare, Zap
 } from 'lucide-react';
 
 export default function RepoLayout() {
@@ -54,6 +54,7 @@ export default function RepoLayout() {
         { to: `/repositories/${id}/docs`, label: 'Documentation', icon: FileText },
         { to: `/repositories/${id}/diagrams`, label: 'Diagrams', icon: Network },
         { to: `/repositories/${id}/architecture`, label: 'Architecture Map', icon: Layers },
+        { to: `/repositories/${id}/impact`, label: 'Impact Analysis', icon: Zap },
         { to: `/repositories/${id}/executive-summary`, label: 'Executive Summary', icon: TrendingUp },
         { to: `/repositories/${id}/chat`, label: 'AI Code Chat', icon: MessageSquare },
       ],

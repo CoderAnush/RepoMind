@@ -1,14 +1,63 @@
 """
 Health check endpoints for infrastructure components.
 
-GET /api/v1/health/qdrant  — Qdrant connectivity, collection list, and smoke-test.
+GET /api/v1/health/ping   — Simple API reachability check.
+GET /api/v1/health/qdrant — Qdrant connectivity, collection list, and smoke-test.
+GET /api/v1/health/diagnostics — DB/repo diagnostics (JWT required in production).
 """
-from fastapi import APIRouter, Depends
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer
+from sqlalchemy.orm import Session
+
 from app.core.config import settings
 from app.core.logging import logger
 from app.core.database import get_db
+from app.core.security import decode_access_token
+from app.models.user import User
 
 router = APIRouter()
+
+_oauth2_optional = OAuth2PasswordBearer(
+    tokenUrl=f"{settings.API_V1_STR}/auth/token",
+    auto_error=False,
+)
+
+
+def _diagnostics_auth(
+    db: Session = Depends(get_db),
+    token: Optional[str] = Depends(_oauth2_optional),
+) -> Optional[User]:
+    if settings.APP_ENV != "production":
+        return None
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    user_id = decode_access_token(token)
+    if user_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    user = db.query(User).filter(User.id == user_id).first()
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+
+@router.get("/ping", tags=["Health"])
+def ping():
+    """Lightweight liveness probe for frontend API discovery."""
+    return {"status": "ok", "service": settings.PROJECT_NAME}
 
 
 @router.get("/qdrant", tags=["Health"])
@@ -20,16 +69,13 @@ def qdrant_health():
 
     try:
         svc = VectorDBService()
-        
-        # 1. Connection check
+
         collections_info = svc.client.get_collections().collections
         collection_names = [c.name for c in collections_info]
-        
-        # 2. Check if required collections exist
+
         required_collections = [settings.QDRANT_COLLECTION_CODE, settings.QDRANT_COLLECTION_DOCS]
         collections_exist = all(col in collection_names for col in required_collections)
-        
-        # 3. Check payload index for both collections
+
         payload_indexes = []
         is_local_in_memory = "Local" in type(svc.client._client).__name__
         for col in required_collections:
@@ -41,15 +87,15 @@ def qdrant_health():
                         payload_indexes.append(f"{col}:repository_id")
                 except Exception:
                     pass
-                    
+
         indexes_exist = len(payload_indexes) == len(required_collections)
-        
-        status = "healthy"
+
+        health_status = "healthy"
         if not collections_exist or not indexes_exist:
-            status = "degraded"
-            
+            health_status = "degraded"
+
         return {
-            "status": status,
+            "status": health_status,
             "collections": collection_names,
             "payload_indexes": payload_indexes
         }
@@ -61,39 +107,51 @@ def qdrant_health():
             "payload_indexes": []
         }
 
+
 @router.get("/diagnostics", tags=["Health"])
-def diagnostics(db = Depends(get_db)):
+def diagnostics(
+    db: Session = Depends(get_db),
+    _current_user: Optional[User] = Depends(_diagnostics_auth),
+):
     """
-    Temporary diagnostics endpoint to inspect database rows, job progress, and config keys.
+    Diagnostics endpoint to inspect database rows, job progress, and config keys.
+    Requires JWT when APP_ENV=production.
     """
+    from sqlalchemy import func
     from app.models.document import CodeChunk, GeneratedDocumentation
     from app.models.repository import Repository
     from app.models.job import ProcessingJob
-    
-    # 1. Get repository metadata
-    repos = db.query(Repository).all()
+
+    chunk_counts = dict(
+        db.query(CodeChunk.repository_id, func.count(CodeChunk.id))
+        .group_by(CodeChunk.repository_id)
+        .all()
+    )
+    doc_counts = dict(
+        db.query(GeneratedDocumentation.repository_id, func.count(GeneratedDocumentation.id))
+        .group_by(GeneratedDocumentation.repository_id)
+        .all()
+    )
+
+    repos = db.query(Repository).order_by(Repository.created_at.desc()).limit(50).all()
     repo_stats = []
     for r in repos:
-        chunk_count = db.query(CodeChunk).filter(CodeChunk.repository_id == r.id).count()
-        doc_count = db.query(GeneratedDocumentation).filter(GeneratedDocumentation.repository_id == r.id).count()
         jobs = db.query(ProcessingJob).filter(ProcessingJob.repository_id == r.id).all()
         job_info = [{"step": j.step, "status": j.status, "error": j.error_message} for j in jobs]
         repo_stats.append({
             "id": r.id,
             "name": r.name,
             "status": r.status,
-            "chunks": chunk_count,
-            "docs": doc_count,
-            "jobs": job_info
+            "chunks": chunk_counts.get(r.id, 0),
+            "docs": doc_counts.get(r.id, 0),
+            "jobs": job_info,
         })
-        
-    # 2. Get environment variables info (masked for security)
+
     qdrant_url = settings.QDRANT_URL
     qdrant_key = settings.QDRANT_API_KEY[:10] + "..." if settings.QDRANT_API_KEY else None
-    
+
     return {
         "qdrant_url": qdrant_url,
         "qdrant_key_prefix": qdrant_key,
         "repositories": repo_stats
     }
-

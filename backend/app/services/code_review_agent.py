@@ -4,12 +4,19 @@ import re
 from typing import Dict, Any, List, Tuple, Optional
 from sqlalchemy.orm import Session
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import ChatOpenAI
 from app.core.config import settings
 from app.core.logging import logger
+from app.services.chat_llm import has_chat_provider, invoke_prompt_template
 from app.models.document import CodeChunk
 from app.models.repository import Repository
 from app.models.analysis import CodeReview, ReviewFinding
+
+SEVERITY_PENALTY = {"CRITICAL": 15, "HIGH": 10, "MEDIUM": 6, "LOW": 3, "INFO": 0}
+
+
+def score_from_findings(findings: List[Dict[str, Any]]) -> float:
+    penalty = sum(SEVERITY_PENALTY.get(str(f.get("severity", "LOW")).upper(), 3) for f in findings)
+    return max(0.0, min(100.0, 100.0 - penalty))
 
 
 def _parse_files_context(files_context: str) -> Dict[str, str]:
@@ -35,12 +42,13 @@ def _parse_files_context(files_context: str) -> Dict[str, str]:
 
 class BaseReviewAgent:
     def __init__(self, llm=None):
-        if llm:
-            self.llm = llm
-        elif settings.OPENAI_API_KEY:
-            self.llm = ChatOpenAI(model=settings.LLM_MODEL, temperature=0.2)
-        else:
-            self.llm = None
+        self.llm = llm
+        self.use_llm = llm is not None or has_chat_provider()
+
+    def _invoke_prompt(self, prompt: ChatPromptTemplate, variables: Dict[str, Any]) -> str:
+        if self.llm:
+            return (prompt | self.llm).invoke(variables).content
+        return invoke_prompt_template(prompt, variables)
 
     def _parse_llm_json(self, text: str) -> Dict[str, Any]:
         """Tries to extract and parse JSON from LLM response."""
@@ -57,7 +65,7 @@ class BaseReviewAgent:
 class SecurityAgent(BaseReviewAgent):
     def review(self, files_context: str) -> Dict[str, Any]:
         """Analyzes security issues: hardcoded secrets, SQL injection, weak auth, etc."""
-        if self.llm:
+        if self.use_llm:
             prompt = ChatPromptTemplate.from_template(
                 "You are an expert Security Audit Agent (SecurityAgent).\n"
                 "Analyze the following code context for security issues:\n\n"
@@ -85,13 +93,12 @@ class SecurityAgent(BaseReviewAgent):
                 "Respond ONLY with the raw JSON object, no Markdown tags, explanation, or code blocks."
             )
             try:
-                chain = prompt | self.llm
-                resp = chain.invoke({"context": files_context}).content
+                resp = self._invoke_prompt(prompt, {"context": files_context})
                 data = self._parse_llm_json(resp)
-                if data and "score" in data and "findings" in data:
+                if data and "findings" in data:
                     for f in data["findings"]:
                         f["category"] = "SECURITY"
-                    return data
+                    return {"score": score_from_findings(data["findings"]), "findings": data["findings"]}
             except Exception as e:
                 logger.error(f"SecurityAgent LLM review failed: {e}")
 
@@ -137,28 +144,14 @@ class SecurityAgent(BaseReviewAgent):
                             "code_after": code_before.replace(line, suggested_fix)
                         })
                         
-        if not findings and file_contents:
-            first_file = list(file_contents.keys())[0]
-            findings.append({
-                "category": "SECURITY",
-                "severity": "INFO",
-                "file_path": first_file,
-                "line_number": 1,
-                "title": "General Security Validation Recommendation",
-                "description": f"Verify validation layers are enabled for all entrypoints in `{first_file}`.",
-                "suggested_fix": "# Implement Pydantic validation on schema inputs",
-                "code_before": "def parse_input(data):\n    pass",
-                "code_after": "from pydantic import BaseModel\nclass Schema(BaseModel):\n    name: str"
-            })
-            
-        score = max(60.0, 100.0 - len(findings) * 8.0)
+        score = score_from_findings(findings)
         return {"score": score, "findings": findings}
 
 
 class PerformanceAgent(BaseReviewAgent):
     def review(self, files_context: str) -> Dict[str, Any]:
         """Analyzes performance issues: N+1 queries, inefficient loops, blocking IO, etc."""
-        if self.llm:
+        if self.use_llm:
             prompt = ChatPromptTemplate.from_template(
                 "You are an expert Performance Analysis Agent (PerformanceAgent).\n"
                 "Analyze the following code context for performance bottlenecks:\n\n"
@@ -186,13 +179,12 @@ class PerformanceAgent(BaseReviewAgent):
                 "Respond ONLY with the raw JSON object, no Markdown tags, explanation, or code blocks."
             )
             try:
-                chain = prompt | self.llm
-                resp = chain.invoke({"context": files_context}).content
+                resp = self._invoke_prompt(prompt, {"context": files_context})
                 data = self._parse_llm_json(resp)
-                if data and "score" in data and "findings" in data:
+                if data and "findings" in data:
                     for f in data["findings"]:
                         f["category"] = "PERFORMANCE"
-                    return data
+                    return {"score": score_from_findings(data["findings"]), "findings": data["findings"]}
             except Exception as e:
                 logger.error(f"PerformanceAgent LLM review failed: {e}")
 
@@ -251,28 +243,15 @@ class PerformanceAgent(BaseReviewAgent):
                                 "code_after": code_before.replace(line, suggested_fix)
                             })
                             
-        if not findings and file_contents:
-            first_file = list(file_contents.keys())[0]
-            findings.append({
-                "category": "PERFORMANCE",
-                "severity": "LOW",
-                "file_path": first_file,
-                "line_number": 1,
-                "title": "Evaluate Connection Re-use",
-                "description": f"Consider connection reuse or request sessions for network operations inside `{first_file}`.",
-                "suggested_fix": "# Utilize HTTP connection pooling\nsession = requests.Session()",
-                "code_before": "import requests\nresp = requests.get(url)",
-                "code_after": "import requests\nsession = requests.Session()\nresp = session.get(url)"
-            })
-            
-        score = max(60.0, 100.0 - len(findings) * 8.0)
+
+        score = score_from_findings(findings)
         return {"score": score, "findings": findings}
 
 
 class QualityAgent(BaseReviewAgent):
     def review(self, files_context: str) -> Dict[str, Any]:
         """Analyzes quality issues: long functions, high complexity, duplicates, poor naming."""
-        if self.llm:
+        if self.use_llm:
             prompt = ChatPromptTemplate.from_template(
                 "You are an expert Code Quality and Linting Agent (QualityAgent).\n"
                 "Analyze the following code context for code quality issues:\n\n"
@@ -300,13 +279,12 @@ class QualityAgent(BaseReviewAgent):
                 "Respond ONLY with the raw JSON object, no Markdown tags, explanation, or code blocks."
             )
             try:
-                chain = prompt | self.llm
-                resp = chain.invoke({"context": files_context}).content
+                resp = self._invoke_prompt(prompt, {"context": files_context})
                 data = self._parse_llm_json(resp)
-                if data and "score" in data and "findings" in data:
+                if data and "findings" in data:
                     for f in data["findings"]:
                         f["category"] = "QUALITY"
-                    return data
+                    return {"score": score_from_findings(data["findings"]), "findings": data["findings"]}
             except Exception as e:
                 logger.error(f"QualityAgent LLM review failed: {e}")
 
@@ -358,28 +336,15 @@ class QualityAgent(BaseReviewAgent):
                 elif line.strip():
                     func_lines_count += 1
                     
-        if not findings and file_contents:
-            first_file = list(file_contents.keys())[0]
-            findings.append({
-                "category": "QUALITY",
-                "severity": "LOW",
-                "file_path": first_file,
-                "line_number": 1,
-                "title": "Docstring and Type Annotations Missing",
-                "description": f"Ensure functions and classes in `{first_file}` are documented and typed.",
-                "suggested_fix": "def execute(param: str) -> bool:\n    \"\"\"Docstring description.\"\"\"",
-                "code_before": "def execute(param):\n    pass",
-                "code_after": "def execute(param: str) -> bool:\n    \"\"\"Docstring description.\"\"\"\n    return True"
-            })
-            
-        score = max(60.0, 100.0 - len(findings) * 8.0)
+
+        score = score_from_findings(findings)
         return {"score": score, "findings": findings}
 
 
 class ArchitectureAgent(BaseReviewAgent):
     def review(self, files_context: str) -> Dict[str, Any]:
         """Analyzes architecture issues: coupling, circular dependencies, god classes, missing abstractions."""
-        if self.llm:
+        if self.use_llm:
             prompt = ChatPromptTemplate.from_template(
                 "You are an expert Software Architecture Agent (ArchitectureAgent).\n"
                 "Analyze the following code context for architectural issues:\n\n"
@@ -407,13 +372,12 @@ class ArchitectureAgent(BaseReviewAgent):
                 "Respond ONLY with the raw JSON object, no Markdown tags, explanation, or code blocks."
             )
             try:
-                chain = prompt | self.llm
-                resp = chain.invoke({"context": files_context}).content
+                resp = self._invoke_prompt(prompt, {"context": files_context})
                 data = self._parse_llm_json(resp)
-                if data and "score" in data and "findings" in data:
+                if data and "findings" in data:
                     for f in data["findings"]:
                         f["category"] = "ARCHITECTURE"
-                    return data
+                    return {"score": score_from_findings(data["findings"]), "findings": data["findings"]}
             except Exception as e:
                 logger.error(f"ArchitectureAgent LLM review failed: {e}")
 
@@ -444,21 +408,8 @@ class ArchitectureAgent(BaseReviewAgent):
                         "code_after": code_before.replace(line, "# Import dependency session injection")
                     })
                     
-        if not findings and file_contents:
-            first_file = list(file_contents.keys())[0]
-            findings.append({
-                "category": "ARCHITECTURE",
-                "severity": "LOW",
-                "file_path": first_file,
-                "line_number": 1,
-                "title": "Validate Architectural Module Boundaries",
-                "description": f"Verify that imports in `{first_file}` strictly conform to the project's layered abstractions.",
-                "suggested_fix": "# Rely on abstraction layers instead of concrete implementations",
-                "code_before": "import app.core",
-                "code_after": "import app.core"
-            })
-            
-        score = max(60.0, 100.0 - len(findings) * 8.0)
+
+        score = score_from_findings(findings)
         return {"score": score, "findings": findings}
 
 
@@ -517,15 +468,10 @@ class CodeReviewAgentService:
             files_context = "No source files detected in repository index."
 
         # 2. Run agents
-        if settings.OPENAI_API_KEY:
-            llm = ChatOpenAI(model=settings.LLM_MODEL, temperature=0.1)
-        else:
-            llm = None
-
-        security_agent = SecurityAgent(llm)
-        performance_agent = PerformanceAgent(llm)
-        quality_agent = QualityAgent(llm)
-        architecture_agent = ArchitectureAgent(llm)
+        security_agent = SecurityAgent()
+        performance_agent = PerformanceAgent()
+        quality_agent = QualityAgent()
+        architecture_agent = ArchitectureAgent()
 
         sec_res = security_agent.review(files_context)
         perf_res = performance_agent.review(files_context)
@@ -549,7 +495,7 @@ class CodeReviewAgentService:
 
         # 4. Generate CTO summary
         cto_summary = ""
-        if llm:
+        if has_chat_provider():
             try:
                 summary_prompt = ChatPromptTemplate.from_template(
                     "You are a Chief Technology Officer (CTO).\n"
@@ -563,15 +509,14 @@ class CodeReviewAgentService:
                     "Make it sound highly professional, direct, and actionable. "
                     "Start directly with the review, do not say 'Here is the summary'."
                 )
-                chain = summary_prompt | llm
-                cto_summary = chain.invoke({
+                cto_summary = invoke_prompt_template(summary_prompt, {
                     "overall_score": overall_score,
                     "sec_score": sec_score,
                     "perf_score": perf_score,
                     "qual_score": qual_score,
                     "arch_score": arch_score,
                     "findings_count": len(findings)
-                }).content
+                })
             except Exception as e:
                 logger.error(f"Failed to generate CTO summary: {e}")
 

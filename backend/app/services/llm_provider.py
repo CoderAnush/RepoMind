@@ -25,12 +25,18 @@ class LLMProviderService:
             "openai": {
                 "gpt-4": (10.00, 30.00),
                 "gpt-4-turbo": (10.00, 30.00),
+                "gpt-4o": (2.50, 10.00),
                 "gpt-3.5-turbo": (0.50, 1.50)
             },
             "anthropic": {
                 "claude-3-5-sonnet": (3.00, 15.00),
                 "claude-3-sonnet": (3.00, 15.00),
                 "claude-3-haiku": (0.25, 1.25)
+            },
+            "gemini": {
+                "gemini-2.0-flash": (0.10, 0.40),
+                "gemini-2.5-flash": (0.10, 0.40),
+                "gemini-1.5-flash": (0.075, 0.30),
             }
         }
         
@@ -51,6 +57,73 @@ class LLMProviderService:
         return input_cost + output_cost
 
     @classmethod
+    def _call_gemini(
+        cls,
+        system_prompt: str,
+        user_prompt: str,
+        model: str,
+        start_time: float,
+    ) -> Optional[Dict[str, Any]]:
+        if not settings.GEMINI_API_KEY:
+            return None
+
+        try:
+            url = (
+                f"{settings.GEMINI_API_BASE}/models/{model}:generateContent"
+                f"?key={settings.GEMINI_API_KEY}"
+            )
+            combined = (
+                f"{system_prompt}\n\n{user_prompt}"
+                if system_prompt.strip()
+                else user_prompt
+            )
+            body = {
+                "contents": [{"parts": [{"text": combined}]}],
+                "generationConfig": {"temperature": 0.2},
+            }
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req) as response:
+                res_data = json.loads(response.read().decode("utf-8"))
+
+            answer = res_data["candidates"][0]["content"]["parts"][0]["text"]
+            input_tokens = cls.get_token_count_heuristic(system_prompt + user_prompt)
+            output_tokens = cls.get_token_count_heuristic(answer)
+            total_tokens = input_tokens + output_tokens
+            cost = cls.get_cost("gemini", model, input_tokens, output_tokens)
+            latency = time.time() - start_time
+
+            cls._log_llm_metrics("gemini", model, input_tokens, output_tokens, cost, latency)
+
+            if "Source Files:" not in answer and "source files:" not in answer.lower():
+                context_files = re.findall(
+                    r"--- File:\s*(.*?)\s*\(Symbol:\s*(.*?)\)\s*---",
+                    system_prompt,
+                )
+                if context_files:
+                    cited = sorted({f[0].strip() for f in context_files})
+                    answer += "\n\n**Source Files:**\n" + "\n".join([f"- {c}" for c in cited])
+
+            return {
+                "answer": answer,
+                "provider": "gemini",
+                "model": model,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": total_tokens,
+                "cost": cost,
+                "latency_seconds": latency,
+                "fallback_mode": False,
+            }
+        except Exception as e:
+            logger.error(f"Gemini API call failed: {str(e)}")
+            return None
+
+    @classmethod
     def generate_response(
         cls, 
         system_prompt: str, 
@@ -63,12 +136,20 @@ class LLMProviderService:
         and cost tracking. Falls back to dynamic repository synthesis if credentials are missing.
         """
         selected_provider = provider or settings.LLM_PROVIDER
-        selected_model = model or (settings.LLM_MODEL if selected_provider == "openai" else settings.ANTHROPIC_MODEL)
+        if model:
+            selected_model = model
+        elif selected_provider == "anthropic":
+            selected_model = settings.ANTHROPIC_MODEL
+        elif selected_provider == "gemini":
+            selected_model = settings.GEMINI_MODEL
+        else:
+            selected_model = settings.LLM_MODEL
         
         logger.info(f"Generating LLM response using Provider: {selected_provider}, Model: {selected_model}")
         
         has_openai = bool(settings.OPENAI_API_KEY)
         has_anthropic = bool(settings.ANTHROPIC_API_KEY)
+        has_gemini = bool(settings.GEMINI_API_KEY)
         
         start_time = time.time()
         
@@ -126,9 +207,28 @@ class LLMProviderService:
                 }
             except Exception as e:
                 logger.error(f"OpenAI API call failed: {str(e)}")
+                gemini_response = cls._call_gemini(
+                    system_prompt, user_prompt, settings.GEMINI_MODEL, start_time
+                )
+                if gemini_response:
+                    return gemini_response
 
-        # 2. Call Anthropic Claude
-        elif selected_provider == "anthropic" and has_anthropic:
+        # 2. Call Gemini directly when selected or OpenAI unavailable
+        if selected_provider == "gemini" and has_gemini:
+            gemini_response = cls._call_gemini(
+                system_prompt, user_prompt, selected_model, start_time
+            )
+            if gemini_response:
+                return gemini_response
+        elif selected_provider == "openai" and not has_openai and has_gemini:
+            gemini_response = cls._call_gemini(
+                system_prompt, user_prompt, settings.GEMINI_MODEL, start_time
+            )
+            if gemini_response:
+                return gemini_response
+
+        # 3. Call Anthropic Claude
+        if selected_provider == "anthropic" and has_anthropic:
             try:
                 url = "https://api.anthropic.com/v1/messages"
                 headers = {
@@ -176,8 +276,21 @@ class LLMProviderService:
                 }
             except Exception as e:
                 logger.error(f"Anthropic API call failed: {str(e)}")
+                gemini_response = cls._call_gemini(
+                    system_prompt, user_prompt, settings.GEMINI_MODEL, start_time
+                )
+                if gemini_response:
+                    return gemini_response
 
-        # 3. Dynamic Repository-Aware Fallback Engine (No simulated labels)
+        # 4. Last-resort Gemini fallback for any configured provider
+        if has_gemini and selected_provider != "gemini":
+            gemini_response = cls._call_gemini(
+                system_prompt, user_prompt, settings.GEMINI_MODEL, start_time
+            )
+            if gemini_response:
+                return gemini_response
+
+        # 5. Dynamic Repository-Aware Fallback Engine (No simulated labels)
         latency = time.time() - start_time
         input_tokens = cls.get_token_count_heuristic(system_prompt + user_prompt)
         
@@ -262,22 +375,75 @@ class LLMProviderService:
             "project summary", 
             "executive summary",
             "give me a summary of the repo",
-            "explain the summary of the repo"
-        ]) or query_lower.strip() in ["summary", "explain", "explain the repo", "explain the project"]
+            "explain the summary of the repo",
+            "mainly about",
+            "mainly does",
+            "what is this repo",
+            "what is this project",
+            "what is this codebase",
+            "what does this repo",
+            "what does this project",
+            "what does this codebase",
+            "purpose of the",
+            "purpose of this",
+            "purpose of repo",
+            "purpose of codebase",
+            "project overview",
+            "overview of this",
+            "overview of the",
+            "what is the project",
+            "general overview",
+            "high-level overview",
+            "core features",
+            "main features",
+            "key features",
+            "technologies are used",
+            "tech stack",
+            "what technologies",
+            "list the main files",
+            "list main files",
+            "main files",
+            "what language",
+            "what framework",
+            "explain this repo",
+            "explain this codebase",
+            "explain this project",
+        ]) or query_lower.strip() in ["summary", "explain", "explain the repo", "explain the project", "about", "what is this"]
 
         is_architecture_query = any(x in query_lower for x in [
-            "architecture", "system overview", "data flow", "services", "api layer", "database layer"
+            "architecture", "system overview", "data flow", "services", "api layer", "database layer",
+            "design", "high level", "components", "dependency graph", "dep graph",
+            "bootstrap", "how does the system", "how does this system", "system start",
+            "main logic", "core logic", "business logic", "entrypoint", "entry point",
+            "how does it work", "how it works",
         ]) and not is_summary_query
 
-        is_auth_query = any(x in query_lower for x in ["auth", "login", "signin", "credentials"]) and not is_summary_query
+        is_auth_query = any(x in query_lower for x in [
+            "auth", "login", "signin", "signup", "credentials", "authenticate", "security"
+        ]) and not is_summary_query
         
-        is_trace_query = any(x in query_lower for x in ["trace", "flow", "post /", "get /", "step by step"]) and not is_summary_query and not is_auth_query
+        is_trace_query = any(x in query_lower for x in [
+            "trace", "flow", "post /", "get /", "step by step"
+        ]) and not is_summary_query and not is_auth_query
         
-        is_database_query = any(x in query_lower for x in ["database", "db access", "which models", "models are involved"]) and not is_summary_query
+        is_database_query = any(x in query_lower for x in [
+            "database", "db access", "which models", "models are involved", "db", "postgres", 
+            "sqlite", "models", "tables", "orm", "schema", "schemas"
+        ]) and not is_summary_query
         
-        is_onboarding_query = any(x in query_lower for x in ["onboard", "new developer", "read first", "reading order", "understand this codebase"]) and not is_summary_query
+        is_onboarding_query = any(x in query_lower for x in [
+            "onboard", "new developer", "read first", "reading order", "understand this codebase",
+            "start", "run", "setup", "install", "how to run", "how to start",
+            "reading guide", "getting started", "how do i begin", "where do i start",
+            "developer guide", "quickstart", "quick start", "configuration files",
+            "config files", "are there any config", "how to set up", "how to configure",
+        ]) and not is_summary_query
         
-        is_dependency_query = any(x in query_lower for x in ["depend on", "dependency", "dependencies", "modules import"]) and not is_summary_query and not is_architecture_query
+        is_dependency_query = any(x in query_lower for x in [
+            "depend on", "dependency", "dependencies", "modules import", "depend", "import", 
+            "package", "requirement", "library", "libraries",
+            "what does this depend", "external libs", "third party",
+        ]) and not is_summary_query and not is_architecture_query
 
         cited_files = set()
         
@@ -525,13 +691,22 @@ class LLMProviderService:
 
         else:
             # General Q&A: search matched code chunks first
+            STOP_WORDS = {
+                "what", "this", "that", "repo", "code", "file", "mainly", "about", "here", "there", 
+                "with", "from", "import", "class", "function", "return", "const", "let", "codebase", 
+                "project", "program", "system", "interface", "where", "when", "how", "who", "why", 
+                "which", "does", "doing", "done", "make", "made", "some", "any", "all", "each", "every",
+                "these", "those", "their", "them", "they", "your", "mine", "ours", "hers", "his", "its",
+                "about", "mainly", "repository", "codebase"
+            }
             matched_blocks = []
             for block in context_files:
                 score = 0
                 content_lower = block["content"].lower()
                 for word in query_lower.split():
-                    if len(word) > 3 and word in content_lower:
-                        score += content_lower.count(word)
+                    word_clean = re.sub(r'[^a-z0-9_]', '', word)
+                    if len(word_clean) > 3 and word_clean not in STOP_WORDS and word_clean in content_lower:
+                        score += content_lower.count(word_clean)
                 if score > 0:
                     matched_blocks.append((score, block))
             
@@ -554,11 +729,14 @@ class LLMProviderService:
             else:
                 # Heuristic fallback using file symbols map
                 hits = []
-                for item in file_symbols_map:
-                    path = item["file_path"].lower()
-                    syms = item["symbols"].lower()
-                    if any(w in path or w in syms for w in query_lower.split() if len(w) > 3):
-                        hits.append(item)
+                query_words = [re.sub(r'[^a-z0-9_]', '', w) for w in query_lower.split()]
+                query_words = [w for w in query_words if len(w) > 3 and w not in STOP_WORDS]
+                if query_words:
+                    for item in file_symbols_map:
+                        path = item["file_path"].lower()
+                        syms = item["symbols"].lower()
+                        if any(w in path or w in syms for w in query_words):
+                            hits.append(item)
                 
                 if hits:
                     details = []
@@ -611,3 +789,88 @@ class LLMProviderService:
             f"Input Tokens: {input_t} | Output Tokens: {output_t} | "
             f"Cost: ${cost:.6f} | Latency: {latency:.2f}s"
         )
+
+    @classmethod
+    def probe_gemini(cls) -> bool:
+        """Minimal generateContent call to verify Gemini API connectivity."""
+        if not settings.GEMINI_API_KEY:
+            return False
+        try:
+            url = (
+                f"{settings.GEMINI_API_BASE}/models/{settings.GEMINI_MODEL}:generateContent"
+                f"?key={settings.GEMINI_API_KEY}"
+            )
+            body = {
+                "contents": [{"parts": [{"text": "ping"}]}],
+                "generationConfig": {"maxOutputTokens": 8, "temperature": 0},
+            }
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30) as response:
+                json.loads(response.read().decode("utf-8"))
+            logger.info(f"[Startup] Gemini probe OK (model={settings.GEMINI_MODEL})")
+            return True
+        except Exception as e:
+            logger.error(f"[Startup] Gemini probe failed: {e}")
+            return False
+
+    @classmethod
+    def _openai_model_available(cls) -> bool:
+        if not settings.OPENAI_API_KEY:
+            return False
+        try:
+            req = urllib.request.Request(
+                "https://api.openai.com/v1/models",
+                headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=30) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            model_ids = {m.get("id", "") for m in data.get("data", [])}
+            target = settings.LLM_MODEL
+            if target in model_ids or any(target in mid for mid in model_ids):
+                logger.info(f"[Startup] OpenAI model '{target}' is available")
+                return True
+            logger.error(f"[Startup] OpenAI model '{target}' not found in /v1/models")
+            return False
+        except Exception as e:
+            logger.error(f"[Startup] OpenAI models check failed: {e}")
+            return False
+
+    @classmethod
+    def validate_llm_at_startup(cls) -> None:
+        """Fail fast when no LLM provider is reachable; warn if primary model unavailable."""
+        has_openai = bool(settings.OPENAI_API_KEY)
+        has_gemini = bool(settings.GEMINI_API_KEY)
+        has_anthropic = bool(settings.ANTHROPIC_API_KEY)
+
+        if not has_openai and not has_gemini and not has_anthropic:
+            raise RuntimeError(
+                "No LLM API keys configured (OPENAI_API_KEY, GEMINI_API_KEY, or ANTHROPIC_API_KEY required)"
+            )
+
+        openai_ok = cls._openai_model_available() if has_openai else False
+        gemini_ok = cls.probe_gemini() if has_gemini else False
+
+        if settings.LLM_PROVIDER == "openai" and has_openai and not openai_ok:
+            if gemini_ok:
+                logger.warning(
+                    f"[Startup] OpenAI model '{settings.LLM_MODEL}' unavailable; Gemini fallback is ready"
+                )
+            else:
+                raise RuntimeError(
+                    f"Configured OpenAI model '{settings.LLM_MODEL}' unavailable and Gemini fallback failed"
+                )
+        elif settings.LLM_PROVIDER == "gemini" and has_gemini and not gemini_ok:
+            if openai_ok:
+                logger.warning("[Startup] Gemini unavailable; OpenAI fallback is ready")
+            else:
+                raise RuntimeError("Configured Gemini provider unavailable and no OpenAI fallback")
+        elif not openai_ok and not gemini_ok and not has_anthropic:
+            raise RuntimeError("No LLM provider responded at startup")
+        else:
+            logger.info("[Startup] LLM provider validation passed")

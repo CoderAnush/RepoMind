@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
@@ -8,9 +8,64 @@ from app.models.repository import Repository
 from app.models.job import ProcessingJob
 from app.schemas.repository import RepositoryCreate, RepositoryResponse
 from app.schemas.job import JobResponse
+from app.schemas.impact import FileImpactResponse
 from app.services.agent_service import AgentService
 
 router = APIRouter()
+
+EXPECTED_DOC_TYPES = 7
+
+
+def _documentation_coverage(db: Session, repository_id: str) -> float:
+    from app.models.document import GeneratedDocumentation
+    count = db.query(GeneratedDocumentation).filter(
+        GeneratedDocumentation.repository_id == repository_id
+    ).count()
+    return round((count / EXPECTED_DOC_TYPES) * 100, 1)
+
+
+def _engineering_effort(tech_debt_hours: float) -> str:
+    if tech_debt_hours > 40:
+        return "High"
+    if tech_debt_hours > 15:
+        return "Medium"
+    return "Low"
+
+
+def _build_review_payload(review, findings: list, db: Session) -> Dict[str, Any]:
+    tech_debt_hours = len(findings) * 2.5
+    return {
+        "id": review.id,
+        "repository_id": review.repository_id,
+        "overall_score": review.overall_score,
+        "security_score": review.security_score,
+        "quality_score": review.quality_score,
+        "architecture_score": review.architecture_score,
+        "performance_score": review.performance_score,
+        "maintainability_score": round((review.quality_score + review.architecture_score) / 2, 1),
+        "documentation_coverage": _documentation_coverage(db, review.repository_id),
+        "summary": review.summary,
+        "findings": findings,
+        "technical_debt_hours": tech_debt_hours,
+        "engineering_effort": _engineering_effort(tech_debt_hours),
+        "refactoring_opportunities_count": sum(
+            1 for f in findings if f.get("category") in ["QUALITY", "ARCHITECTURE"]
+        ),
+        "created_at": review.created_at,
+    }
+
+
+def _enrich_repository(repo: Repository, db: Session) -> RepositoryResponse:
+    from app.models.analysis import CodeReview
+    resp = RepositoryResponse.model_validate(repo)
+    review = db.query(CodeReview).filter(CodeReview.repository_id == repo.id).first()
+    if review:
+        return resp.model_copy(update={
+            "security_score": review.security_score,
+            "quality_score": review.quality_score,
+            "overall_score": review.overall_score,
+        })
+    return resp
 
 @router.post("", response_model=RepositoryResponse, status_code=status.HTTP_202_ACCEPTED)
 def submit_repository(
@@ -81,7 +136,7 @@ def list_repositories(
     List all repositories owned by the current logged-in user.
     """
     repos = db.query(Repository).filter(Repository.owner_id == current_user.id).all()
-    return repos
+    return [_enrich_repository(repo, db) for repo in repos]
 
 
 @router.get("/{id}", response_model=RepositoryResponse)
@@ -103,7 +158,7 @@ def get_repository(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Repository not found."
         )
-    return repo
+    return _enrich_repository(repo, db)
 
 
 @router.delete("/{id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -249,23 +304,7 @@ def run_code_review(
             "code_after": f.code_after
         } for f in db_findings
     ]
-    return {
-        "id": review.id,
-        "repository_id": review.repository_id,
-        "overall_score": review.overall_score,
-        "security_score": review.security_score,
-        "quality_score": review.quality_score,
-        "architecture_score": review.architecture_score,
-        "performance_score": review.performance_score,
-        "maintainability_score": round((review.quality_score + review.architecture_score) / 2, 1),
-        "documentation_coverage": 85.0,
-        "summary": review.summary,
-        "findings": findings,
-        "technical_debt_hours": len(findings) * 2.5,
-        "engineering_effort": "High" if len(findings) > 10 else "Medium" if len(findings) > 4 else "Low",
-        "refactoring_opportunities_count": sum(1 for f in findings if f.get("category") in ["QUALITY", "ARCHITECTURE"]),
-        "created_at": review.created_at
-    }
+    return _build_review_payload(review, findings, db)
 
 
 @router.get("/{id}/review")
@@ -309,23 +348,34 @@ def get_code_review(
             "code_after": f.code_after
         } for f in db_findings
     ]
-    return {
-        "id": review.id,
-        "repository_id": review.repository_id,
-        "overall_score": review.overall_score,
-        "security_score": review.security_score,
-        "quality_score": review.quality_score,
-        "architecture_score": review.architecture_score,
-        "performance_score": review.performance_score,
-        "maintainability_score": round((review.quality_score + review.architecture_score) / 2, 1),
-        "documentation_coverage": 85.0,
-        "summary": review.summary,
-        "findings": findings,
-        "technical_debt_hours": len(findings) * 2.5,
-        "engineering_effort": "High" if len(findings) > 10 else "Medium" if len(findings) > 4 else "Low",
-        "refactoring_opportunities_count": sum(1 for f in findings if f.get("category") in ["QUALITY", "ARCHITECTURE"]),
-        "created_at": review.created_at
-    }
+    return _build_review_payload(review, findings, db)
+
+
+@router.get("/{id}/impact", response_model=FileImpactResponse)
+def get_file_impact(
+    id: str,
+    file_path: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    Analyze blast radius of a single file: capabilities, routes, and dependent files.
+    """
+    from app.services.knowledge_graph import KnowledgeGraphService
+
+    repo = db.query(Repository).filter(
+        Repository.id == id,
+        Repository.owner_id == current_user.id
+    ).first()
+    if not repo:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+
+    try:
+        result = KnowledgeGraphService.get_file_impact(id, file_path, db)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+    return FileImpactResponse(**result)
 
 
 @router.get("/{id}/architecture")

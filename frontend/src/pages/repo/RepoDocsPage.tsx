@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { docsService } from '../../services/endpoints';
@@ -7,8 +7,28 @@ import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { tomorrow } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import {
   FileText, Search, Copy, Check, Calendar,
-  BookOpen, ShieldAlert, Sparkles
+  BookOpen, ShieldAlert, Sparkles, AlertCircle
 } from 'lucide-react';
+
+const CANONICAL_DOC_ORDER = [
+  'README',
+  'PROJECT_OVERVIEW',
+  'INSTALLATION',
+  'USAGE',
+  'API_DOCUMENTATION',
+  'DEVELOPER_ONBOARDING',
+  'API_REFERENCE',
+] as const;
+
+const DOC_LABELS: Record<string, string> = {
+  README: 'README',
+  PROJECT_OVERVIEW: 'Project Overview',
+  INSTALLATION: 'Installation Guide',
+  USAGE: 'Usage Guide',
+  API_DOCUMENTATION: 'API Documentation',
+  DEVELOPER_ONBOARDING: 'Developer Onboarding',
+  API_REFERENCE: 'API Reference',
+};
 
 export default function RepoDocsPage() {
   const { id } = useParams<{ id: string }>();
@@ -16,31 +36,49 @@ export default function RepoDocsPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [copied, setCopied] = useState(false);
 
-  // Fetch docs from API
   const { data: docs = [], isLoading, error } = useQuery({
     queryKey: ['docs', id],
     queryFn: () => docsService.list(id!),
     enabled: !!id,
   });
 
-  // Select first document automatically once loaded
-  useMemo(() => {
+  const docsByType = useMemo(() => {
+    const map = new Map<string, typeof docs[0]>();
+    docs.forEach(doc => map.set(doc.doc_type, doc));
+    return map;
+  }, [docs]);
+
+  const sidebarItems = useMemo(() => {
+    return CANONICAL_DOC_ORDER.map(docType => ({
+      docType,
+      label: DOC_LABELS[docType] || docType,
+      doc: docsByType.get(docType) ?? null,
+    }));
+  }, [docsByType]);
+
+  const missingCount = sidebarItems.filter(item => !item.doc).length;
+
+  useEffect(() => {
     if (docs.length > 0 && !selectedDocId) {
-      setSelectedDocId(docs[0].id);
+      const firstAvailable = sidebarItems.find(item => item.doc);
+      if (firstAvailable?.doc) {
+        setSelectedDocId(firstAvailable.doc.id);
+      }
     }
-  }, [docs, selectedDocId]);
+  }, [docs, selectedDocId, sidebarItems]);
 
   const activeDoc = useMemo(() => {
     return docs.find(doc => doc.id === selectedDocId) || null;
   }, [docs, selectedDocId]);
 
-  // Search within documentation titles/content
-  const filteredDocs = useMemo(() => {
-    return docs.filter(doc =>
-      doc.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      doc.content.toLowerCase().includes(searchTerm.toLowerCase())
+  const filteredSidebar = useMemo(() => {
+    if (!searchTerm) return sidebarItems;
+    const q = searchTerm.toLowerCase();
+    return sidebarItems.filter(item =>
+      item.label.toLowerCase().includes(q) ||
+      (item.doc?.content.toLowerCase().includes(q) ?? false)
     );
-  }, [docs, searchTerm]);
+  }, [sidebarItems, searchTerm]);
 
   const handleCopy = async () => {
     if (!activeDoc) return;
@@ -53,7 +91,6 @@ export default function RepoDocsPage() {
     }
   };
 
-  // Custom components for Markdown rendering (Syntax Highlighting + Tables)
   const renderers = {
     code({ node, inline, className, children, ...props }: any) {
       const match = /language-(\w+)/.exec(className || '');
@@ -89,14 +126,12 @@ export default function RepoDocsPage() {
   if (isLoading) {
     return (
       <div className="flex-1 bg-zinc-950 flex p-6 gap-6">
-        {/* Sidebar skeleton */}
         <div className="w-64 border-r border-zinc-850 pr-6 space-y-4">
           <div className="skeleton h-8 w-full" />
           <div className="skeleton h-12 w-full" />
           <div className="skeleton h-12 w-full" />
           <div className="skeleton h-12 w-full" />
         </div>
-        {/* Content skeleton */}
         <div className="flex-1 space-y-6">
           <div className="skeleton h-10 w-2/3" />
           <div className="skeleton h-6 w-1/4" />
@@ -122,9 +157,8 @@ export default function RepoDocsPage() {
 
   return (
     <div className="flex-1 flex overflow-hidden bg-zinc-950">
-      {/* Sidebar List of Documents */}
       <aside className="w-64 border-r border-zinc-800/60 flex flex-col bg-zinc-900/10 shrink-0">
-        <div className="p-4 border-b border-zinc-800/60">
+        <div className="p-4 border-b border-zinc-800/60 space-y-2">
           <div className="relative">
             <span className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500">
               <Search size={14} />
@@ -137,37 +171,50 @@ export default function RepoDocsPage() {
               className="w-full bg-zinc-950 border border-zinc-800/80 rounded-lg pl-8 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-violet-500/60"
             />
           </div>
+          {missingCount > 0 && (
+            <div className="flex items-center gap-1.5 text-[10px] text-amber-400/90 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2 py-1.5">
+              <AlertCircle size={12} />
+              {missingCount} of 7 docs missing
+            </div>
+          )}
         </div>
 
         <nav className="p-3 space-y-0.5 overflow-y-auto flex-1">
-          {filteredDocs.map((doc) => {
-            const isSelected = doc.id === selectedDocId;
+          {filteredSidebar.map((item) => {
+            const isSelected = item.doc?.id === selectedDocId;
+            const isMissing = !item.doc;
             return (
               <button
-                key={doc.id}
-                onClick={() => setSelectedDocId(doc.id)}
+                key={item.docType}
+                onClick={() => item.doc && setSelectedDocId(item.doc.id)}
+                disabled={isMissing}
                 className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-semibold transition-all duration-150 ${
-                  isSelected
+                  isMissing
+                    ? 'text-zinc-600 cursor-not-allowed opacity-60'
+                    : isSelected
                     ? 'bg-violet-500/10 text-violet-400 border border-violet-500/20'
                     : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40'
                 }`}
               >
-                <FileText size={14} className={isSelected ? 'text-violet-400' : 'text-zinc-500'} />
-                <span className="truncate">{doc.title}</span>
+                <FileText size={14} className={isSelected ? 'text-violet-400' : isMissing ? 'text-zinc-700' : 'text-zinc-500'} />
+                <span className="truncate flex-1">{item.label}</span>
+                {isMissing && (
+                  <span className="text-[8px] uppercase font-bold text-amber-500/80 bg-amber-500/10 border border-amber-500/20 px-1 py-0.5 rounded shrink-0">
+                    Missing
+                  </span>
+                )}
               </button>
             );
           })}
-          {filteredDocs.length === 0 && (
+          {filteredSidebar.length === 0 && (
             <div className="text-[10px] text-zinc-600 text-center py-6">No matching documents found.</div>
           )}
         </nav>
       </aside>
 
-      {/* Main Document Content Area */}
       <div className="flex-1 overflow-y-auto p-6 md:p-8 space-y-6 relative flex flex-col">
         {activeDoc ? (
           <>
-            {/* Header info */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-zinc-800/60 pb-5">
               <div>
                 <h1 className="text-xl font-bold text-zinc-100 flex items-center gap-2">
@@ -189,7 +236,6 @@ export default function RepoDocsPage() {
                 </div>
               </div>
 
-              {/* Actions */}
               <button
                 onClick={handleCopy}
                 className="btn-secondary py-2 px-3 text-xs flex items-center gap-1.5 bg-zinc-900 border border-zinc-850 hover:bg-zinc-800 text-zinc-300 font-semibold"
@@ -206,7 +252,6 @@ export default function RepoDocsPage() {
               </button>
             </div>
 
-            {/* Markdown Body */}
             <div className="markdown-body flex-1 max-w-4xl">
               <ReactMarkdown components={renderers}>
                 {activeDoc.content}

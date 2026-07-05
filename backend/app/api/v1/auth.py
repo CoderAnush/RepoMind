@@ -1,8 +1,10 @@
 import httpx
 from datetime import timedelta
+from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import verify_password, get_password_hash, create_access_token, decode_access_token
@@ -12,6 +14,26 @@ from app.schemas.user import UserCreate, UserResponse, Token
 router = APIRouter()
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/token")
+
+_GITHUB_PLACEHOLDER_MARKERS = (
+    "your_github",
+    "your_",
+    "changeme",
+    "placeholder",
+    "replace_me",
+    "todo",
+    "xxx",
+)
+
+
+def _github_oauth_configured() -> bool:
+    """True only when real GitHub OAuth app credentials are set (not placeholders)."""
+    client_id = (settings.GITHUB_CLIENT_ID or "").strip()
+    client_secret = (settings.GITHUB_CLIENT_SECRET or "").strip()
+    if not client_id or not client_secret:
+        return False
+    combined = f"{client_id} {client_secret}".lower()
+    return not any(marker in combined for marker in _GITHUB_PLACEHOLDER_MARKERS)
 
 def get_current_user(db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)) -> User:
     credentials_exception = HTTPException(
@@ -185,7 +207,16 @@ CLI entry point."""),
         ("DEVELOPER_ONBOARDING", "Developer Onboarding", r"""# Developer Onboarding
 
 ## Testing
-Run `nox` or `pytest` to verify the codebase changes.""")
+Run `nox` or `pytest` to verify the codebase changes."""),
+        ("API_REFERENCE", "API Reference", r"""# API Reference
+
+## Endpoints
+
+### `add_one(number: int) -> int`
+Increments an integer by 1.
+
+### `main()`
+CLI entry point for the sample package.""")
     ]
     for doc_type, title, content in docs:
         db.add(GeneratedDocumentation(
@@ -210,7 +241,23 @@ Run `nox` or `pytest` to verify the codebase changes.""")
     Simple-->>Main: return result
     Main-->>User: print output"""),
         ("DEPENDENCY", r"""graph LR
-    main.py --> simple.py""")
+    main.py --> simple.py"""),
+        ("COMPONENT", r"""graph TB
+    subgraph src["src/"]
+        main["main.py"]
+        simple["simple.py"]
+    end"""),
+        ("DATA_MODEL", r"""erDiagram
+    SAMPLE {
+        string id PK
+        string name
+    }"""),
+        ("DEPLOYMENT", r"""graph LR
+    User(["CLI User"]) --> App["Python Application"]
+    App --> Files[(Local Files)]"""),
+        ("API_MAP", r"""graph TD
+    Client(["API Client"]) --> Main["main() entrypoint"]
+    Main --> AddOne["add_one() handler"]"""),
     ]
     for d_type, code in diagrams:
         db.add(Diagram(
@@ -244,6 +291,28 @@ def login_for_access_token(
     """
     OAuth2 compatible token login. Supports Supabase Token validation, Demo mode, and Local modes.
     """
+    try:
+        return _login_for_access_token_impl(form_data, db)
+    except OperationalError as e:
+        from app.core.logging import logger
+        logger.error(f"Database unavailable during login: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database is temporarily unavailable. Please try again shortly.",
+        )
+    except SQLAlchemyError as e:
+        from app.core.logging import logger
+        logger.error(f"Database error during login: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service is temporarily unavailable.",
+        )
+
+
+def _login_for_access_token_impl(
+    form_data: OAuth2PasswordRequestForm,
+    db: Session,
+) -> dict:
     # 0. Intercept Demo Mode Account
     if form_data.username == "demo@repomind.io" and form_data.password == "demouser123!":
         demo_user = db.query(User).filter(User.email == "demo@repomind.io").first()
@@ -366,17 +435,20 @@ class GitHubLoginRequest(BaseModel):
 @router.get("/github/url")
 def get_github_auth_url(redirect_uri: str):
     """
-    Returns the GitHub OAuth login URL. Supports fallback to mock mode.
+    Returns the GitHub OAuth login URL. Falls back to mock mode when OAuth is not configured.
     """
-    client_id = settings.GITHUB_CLIENT_ID
-    if not client_id:
+    safe_redirect = quote(redirect_uri, safe="")
+    if not _github_oauth_configured():
         return {
             "url": f"{redirect_uri}?code=mock_code_octocat",
-            "is_mock": True
+            "is_mock": True,
         }
     return {
-        "url": f"https://github.com/login/oauth/authorize?client_id={client_id}&redirect_uri={redirect_uri}&scope=user,repo",
-        "is_mock": False
+        "url": (
+            f"https://github.com/login/oauth/authorize"
+            f"?client_id={settings.GITHUB_CLIENT_ID}&redirect_uri={safe_redirect}&scope=user,repo"
+        ),
+        "is_mock": False,
     }
 
 @router.post("/github/login", response_model=Token)
@@ -388,7 +460,7 @@ def github_login(payload: GitHubLoginRequest, db: Session = Depends(get_db)):
     code = payload.code
     github_access_token = None
     
-    if code.startswith("mock_code") or not settings.GITHUB_CLIENT_ID or not settings.GITHUB_CLIENT_SECRET:
+    if code.startswith("mock_code") or not _github_oauth_configured():
         email = "octocat@github.com"
         full_name = "The Octocat (Mock)"
         github_id = "583234"

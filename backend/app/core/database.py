@@ -14,7 +14,8 @@ else:
         settings.sync_database_uri,
         pool_pre_ping=True,
         pool_size=20,
-        max_overflow=10
+        max_overflow=10,
+        connect_args={"connect_timeout": 10},
     )
 
 # Session factory

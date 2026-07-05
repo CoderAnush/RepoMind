@@ -22,6 +22,7 @@ import RepoNotesPage from './pages/repo/RepoNotesPage';
 import RepoCTOReportPage from './pages/repo/RepoCTOReportPage';
 import RepoActivityPage from './pages/repo/RepoActivityPage';
 import RepoComparePage from './pages/repo/RepoComparePage';
+import RepoImpactPage from './pages/repo/RepoImpactPage';
 
 export default function App() {
   return (
@@ -62,6 +63,7 @@ export default function App() {
         <Route path="review" element={<RepoReviewPage />} />
         <Route path="executive-summary" element={<RepoExecutiveSummaryPage />} />
         <Route path="architecture" element={<RepoArchitecturePage />} />
+        <Route path="impact" element={<RepoImpactPage />} />
         <Route path="insights" element={<RepoInsightsPage />} />
         <Route path="notes" element={<RepoNotesPage />} />
         <Route path="cto-report" element={<RepoCTOReportPage />} />

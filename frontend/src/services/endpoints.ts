@@ -1,7 +1,7 @@
-import apiClient from './api';
+import apiClient, { resolveApiBase } from './api';
 import type {
   TokenResponse, User, Repository, RepositoryCreate,
-  Documentation, Diagram, Report, ChatRequest, ChatResponse, ProcessingJob
+  Documentation, Diagram, Report, ChatRequest, ChatResponse, ProcessingJob, FileImpact
 } from '../types';
 
 // ─── Auth ──────────────────────────────────────────────────────────────────────
@@ -37,6 +37,21 @@ export const authService = {
   githubLogin: async (code: string): Promise<TokenResponse> => {
     const { data } = await apiClient.post<TokenResponse>('/auth/github/login', { code });
     return data;
+  },
+
+  /** Start GitHub OAuth — uses mock Octocat flow when OAuth is not configured or API unreachable. */
+  initiateGitHubLogin: async (redirectUri: string): Promise<{ is_mock: boolean }> => {
+    await resolveApiBase();
+    try {
+      const authData = await authService.getGitHubUrl(redirectUri);
+      if (authData.is_mock || authData.url.includes('mock_code')) {
+        return { is_mock: true };
+      }
+      window.location.href = authData.url;
+      return { is_mock: false };
+    } catch {
+      return { is_mock: true };
+    }
   },
 };
 
@@ -171,6 +186,17 @@ export const activityService = {
 export const ctoReportService = {
   get: async (repoId: string): Promise<any> => {
     const { data } = await apiClient.get<any>(`/collab/report/${repoId}`);
+    return data;
+  },
+};
+
+// ─── Impact Analysis ──────────────────────────────────────────────────────────
+
+export const impactService = {
+  get: async (repoId: string, filePath: string): Promise<FileImpact> => {
+    const { data } = await apiClient.get<FileImpact>(`/repositories/${repoId}/impact`, {
+      params: { file_path: filePath },
+    });
     return data;
   },
 };

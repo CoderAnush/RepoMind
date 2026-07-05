@@ -353,14 +353,14 @@ def get_cto_report(
         # Markdown report body for export
         "report_markdown": _build_markdown_report(
             repo, overall_score, security_score, quality_score,
-            architecture_score, maintainability_score, tech_debt_hours,
+            architecture_score, performance_score, maintainability_score, tech_debt_hours,
             engineering_effort, top_risks, recommended_actions,
             total_files, total_loc, primary_language, findings
         )
     }
 
 
-def _build_markdown_report(repo, overall, security, quality, arch,
+def _build_markdown_report(repo, overall, security, quality, arch, performance,
                             maintain, debt_hrs, effort, risks, actions,
                             files, loc, lang, findings):
     ts = datetime.utcnow().strftime("%Y-%m-%d")
@@ -386,6 +386,7 @@ The analysis covers {files:,} files and {loc:,} lines of code written primarily 
 |---|---|---|
 | **Overall Health** | {overall}% | {"✅ Healthy" if overall >= 80 else "⚠️ Needs Attention" if overall >= 60 else "❌ Critical"} |
 | **Security** | {security}% | {"✅ Secure" if security >= 80 else "⚠️ Review Required" if security >= 60 else "❌ Vulnerable"} |
+| **Performance** | {performance}% | {"✅ Optimized" if performance >= 80 else "⚠️ Moderate" if performance >= 60 else "❌ Bottlenecks"} |
 | **Code Quality** | {quality}% | {"✅ Clean" if quality >= 80 else "⚠️ Moderate" if quality >= 60 else "❌ Poor"} |
 | **Architecture** | {arch}% | {"✅ Well Structured" if arch >= 80 else "⚠️ Moderate" if arch >= 60 else "❌ Needs Refactor"} |
 | **Maintainability** | {maintain}% | {"✅ Maintainable" if maintain >= 80 else "⚠️ Moderate" if maintain >= 60 else "❌ Difficult"} |
@@ -641,6 +642,7 @@ def export_report_pdf(
     rows = [
         ('Overall Health', f"{report['overall_score']}%", get_status_str(report['overall_score'])),
         ('Security', f"{report['security_score']}%", get_status_str(report['security_score'])),
+        ('Performance', f"{report['performance_score']}%", get_status_str(report['performance_score'])),
         ('Code Quality', f"{report['quality_score']}%", get_status_str(report['quality_score'])),
         ('Architecture', f"{report['architecture_score']}%", get_status_str(report['architecture_score'])),
         ('Maintainability', f"{report['maintainability_score']}%", get_status_str(report['maintainability_score'])),

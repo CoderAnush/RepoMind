@@ -9,7 +9,7 @@ class Diagram(Base):
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     repository_id = Column(String(36), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False)
-    diagram_type = Column(String(50), nullable=False)  # ARCHITECTURE, SEQUENCE, CLASS, DEPENDENCY
+    diagram_type = Column(String(50), nullable=False)  # ARCHITECTURE, DEPENDENCY, CLASS, SEQUENCE, COMPONENT, DATA_MODEL, DEPLOYMENT, API_MAP
     format = Column(String(20), default="MERMAID")  # MERMAID, GRAPHVIZ
     code = Column(Text, nullable=False)  # Raw diagram markup/code
     created_at = Column(DateTime(timezone=True), server_default=func.now())

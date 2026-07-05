@@ -3,10 +3,12 @@ import { Link } from 'react-router-dom';
 import {
   Sparkles, FileText, GitBranch, ShieldCheck, BarChart2,
   MessageSquare, Layout, ArrowRight,
-  Terminal, Network, Shield, Cpu, Lock
+  Terminal, Network, Shield, Cpu, Lock, AlertCircle, Loader2
 } from 'lucide-react';
+import { useBackendHealth } from '../hooks/useBackendHealth';
 
 export default function LandingPage() {
+  const { health, apiBase } = useBackendHealth();
 
   const containerVariants = {
     hidden: { opacity: 0 },
@@ -119,6 +121,30 @@ export default function LandingPage() {
           </div>
         </div>
       </header>
+
+      {health === 'checking' && (
+        <div className="relative z-40 mx-auto max-w-7xl px-6 pt-4">
+          <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/80 px-4 py-2.5 text-xs text-zinc-400">
+            <Loader2 size={14} className="animate-spin text-violet-400" />
+            Connecting to API…
+          </div>
+        </div>
+      )}
+
+      {health === 'unavailable' && (
+        <div className="relative z-40 mx-auto max-w-7xl px-6 pt-4">
+          <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+            <AlertCircle size={15} className="shrink-0 mt-0.5 text-amber-400" />
+            <div>
+              <p className="font-semibold text-amber-100">Backend not reachable</p>
+              <p className="mt-1 text-amber-200/80">
+                Start the stack with <code className="font-mono">docker compose up -d</code>, then open{' '}
+                <code className="font-mono">http://localhost</code>. Probing: {apiBase || '/api/v1'}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Hero Section */}
       <section className="relative pt-24 pb-20 px-6 max-w-7xl mx-auto flex flex-col items-center text-center">

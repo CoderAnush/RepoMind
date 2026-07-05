@@ -60,11 +60,14 @@ export default function RepoExecutiveSummaryPage() {
   const scoreCards = [
     { label: 'Repository Health', score: review.overall_score, colorClass: 'stroke-violet-500 text-violet-400' },
     { label: 'Security Index', score: review.security_score, colorClass: 'stroke-red-500 text-red-400' },
+    { label: 'Performance Index', score: review.performance_score, colorClass: 'stroke-cyan-500 text-cyan-400' },
     { label: 'Quality Index', score: review.quality_score, colorClass: 'stroke-amber-500 text-amber-400' },
-    { label: 'Architecture Score', score: review.architecture_score, colorClass: 'stroke-cyan-500 text-cyan-400' },
-    { label: 'Maintainability Score', score: review.maintainability_score, colorClass: 'stroke-emerald-500 text-emerald-400' },
+    { label: 'Architecture Score', score: review.architecture_score, colorClass: 'stroke-indigo-500 text-indigo-400' },
+    { label: 'Maintainability (avg Quality + Architecture)', score: review.maintainability_score, colorClass: 'stroke-emerald-500 text-emerald-400' },
     { label: 'Documentation Coverage', score: review.documentation_coverage, colorClass: 'stroke-violet-400 text-violet-300' },
   ];
+
+  const formatScore = (score: number) => `${Number(score).toFixed(1)}%`;
 
   return (
     <div className="flex-1 overflow-y-auto p-6 md:p-8 space-y-6 bg-zinc-950 text-zinc-100 font-sans relative">
@@ -121,19 +124,19 @@ export default function RepoExecutiveSummaryPage() {
           </div>
           <div>
             <div className="text-[10px] text-zinc-500 font-bold uppercase tracking-wider">Doc Coverage</div>
-            <div className="text-lg font-bold text-zinc-200 mt-0.5">{review.documentation_coverage}%</div>
+            <div className="text-lg font-bold text-zinc-200 mt-0.5">{review.documentation_coverage.toFixed(1)}%</div>
           </div>
         </div>
       </div>
 
       {/* Circle Gauges Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-4">
         {scoreCards.map((card, idx) => {
           const offset = circumference - (card.score / 100) * circumference;
           return (
-            <div key={idx} className="glass-card p-4 border border-zinc-850 rounded-xl bg-zinc-900/15 flex flex-col items-center text-center justify-between">
-              <span className="text-[10px] font-bold text-zinc-400 tracking-wide line-clamp-1 h-4">{card.label}</span>
-              <div className="relative w-20 h-20 flex items-center justify-center my-3">
+            <div key={idx} className="glass-card p-4 border border-zinc-850 rounded-xl bg-zinc-900/15 flex flex-col items-center text-center justify-between min-h-[140px]">
+              <span className="text-[10px] font-bold text-zinc-400 tracking-wide line-clamp-2 min-h-[2rem] leading-tight px-1">{card.label}</span>
+              <div className="relative w-20 h-20 flex items-center justify-center my-2">
                 <svg className="w-full h-full transform -rotate-90">
                   <circle cx="40" cy="40" r={radius} className="stroke-zinc-850 fill-none" strokeWidth="5" />
                   <circle
@@ -147,14 +150,18 @@ export default function RepoExecutiveSummaryPage() {
                     strokeLinecap="round"
                   />
                 </svg>
-                <div className={`absolute font-mono font-extrabold text-sm ${card.colorClass.split(' ')[1]}`}>
-                  {Math.round(card.score)}%
+                <div className={`absolute font-mono font-extrabold text-xs ${card.colorClass.split(' ')[1]}`}>
+                  {formatScore(card.score)}
                 </div>
               </div>
             </div>
           );
         })}
       </div>
+
+      <p className="text-[10px] text-zinc-500 text-center">
+        Repository Health = average of Security, Performance, Quality, and Architecture indices.
+      </p>
 
       {/* Summary and Trends Split */}
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">

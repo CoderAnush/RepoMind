@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import type { User } from '../types';
 import { authService } from '../services/endpoints';
+import { resolveApiBase } from '../services/api';
 
 interface AuthContextValue {
   user: User | null;
@@ -20,8 +21,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Restore session from localStorage on mount
+  // Restore session from localStorage on mount; probe API availability
   useEffect(() => {
+    resolveApiBase().catch(() => undefined);
     const savedToken = localStorage.getItem('repomind_token');
     const savedUser = localStorage.getItem('repomind_user');
     if (savedToken && savedUser) {

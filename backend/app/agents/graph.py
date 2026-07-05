@@ -60,18 +60,22 @@ def run_diagrammer(state: AgentState) -> Dict[str, Any]:
     res = agent.generate(summary, arch, state["metadata"])
     return {"diagrams": res}
 
+def run_api_docs(state: AgentState) -> Dict[str, Any]:
+    agent = APIDocsAgent()
+    file_list = state["metadata"].get("file_list", [])
+    symbols = state["metadata"].get("extracted_symbols", [])
+    res = agent.generate(state["clone_path"], file_list, symbols)
+    return {"api_docs": res}
+
 def run_doc_generator(state: AgentState) -> Dict[str, Any]:
     agent = DocGeneratorAgent()
     summary = state["summary_data"].get("summary", "")
     arch = state["architecture_data"].get("architecture_review", "")
-    res = agent.generate(summary, arch, state["metadata"])
+    meta = dict(state["metadata"])
+    meta["detected_pattern"] = state["architecture_data"].get("detected_pattern", "")
+    meta["api_endpoints"] = state.get("api_docs", {}).get("endpoints_found", [])
+    res = agent.generate(summary, arch, meta)
     return {"documents": res}
-
-def run_api_docs(state: AgentState) -> Dict[str, Any]:
-    agent = APIDocsAgent()
-    file_list = state["metadata"].get("file_list", [])
-    res = agent.generate(state["clone_path"], file_list)
-    return {"api_docs": res}
 
 def run_qa_validator(state: AgentState) -> Dict[str, Any]:
     agent = QAValidatorAgent()

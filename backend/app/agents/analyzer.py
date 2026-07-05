@@ -1,16 +1,14 @@
 import os
 from typing import Dict, Any, List
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import ChatOpenAI
 from app.core.config import settings
 from app.core.logging import logger
+from app.services.chat_llm import has_chat_provider, invoke_prompt_template
 
 class RepoAnalysisAgent:
-    def __init__(self):
-        if settings.OPENAI_API_KEY:
-            self.llm = ChatOpenAI(model=settings.LLM_MODEL, temperature=0.1)
-        else:
-            self.llm = None
+    def __init__(self, llm=None):
+        self.llm = llm
+        self.use_llm = llm is not None or has_chat_provider()
 
     def analyze(self, clone_path: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -46,7 +44,7 @@ class RepoAnalysisAgent:
                 break
 
         # 3. Call LLM to summarize tech stack if key is present
-        if self.llm:
+        if self.use_llm:
             try:
                 prompt = ChatPromptTemplate.from_template(
                     "You are a Senior Project Architect analyzing a new code repository.\n"
@@ -59,13 +57,15 @@ class RepoAnalysisAgent:
                     "3. Cloud Infrastructure & DevOps setups\n"
                     "4. Summary of the system's purpose."
                 )
-                chain = prompt | self.llm
-                response = chain.invoke({
+                variables = {
                     "file_tree": str(metadata.get("file_list", [])),
                     "config_details": str(config_summaries),
                     "readme_text": readme_content
-                })
-                summary = response.content
+                }
+                if self.llm:
+                    summary = (prompt | self.llm).invoke(variables).content
+                else:
+                    summary = invoke_prompt_template(prompt, variables)
             except Exception as e:
                 logger.error(f"LLM call failed in RepoAnalysisAgent: {str(e)}")
                 summary = self._fallback_summary(metadata, config_files, clone_path)

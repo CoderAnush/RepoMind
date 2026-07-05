@@ -1,275 +1,246 @@
 import os
 from typing import Dict, Any, List
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import ChatOpenAI
 from app.core.config import settings
 from app.core.logging import logger
+from app.services.chat_llm import has_chat_provider, invoke_prompt_template
+from app.agents.repo_metadata import (
+    detect_stack, top_level_dirs, detect_package_manager,
+    format_symbols_rich, dir_responsibilities_table, language_breakdown,
+    get_run_command, endpoints_from_symbols,
+)
+
 
 class DocGeneratorAgent:
     def __init__(self, llm=None):
-        if llm:
-            self.llm = llm
-        elif settings.OPENAI_API_KEY:
-            self.llm = ChatOpenAI(model=settings.LLM_MODEL, temperature=0.2)
-        else:
-            self.llm = None
+        self.llm = llm
+        self.use_llm = llm is not None or has_chat_provider()
 
     def generate(self, summary: str, architecture: str, metadata: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """
-        Generates standard Markdown documentation (README, Overview, Installation, Usage, API, Onboarding).
-        Uses extracted symbols and files to guarantee document accuracy.
-        """
         logger.info("Running DocGeneratorAgent...")
-        
+
         symbols = metadata.get("extracted_symbols", [])
         files = metadata.get("file_list", [])
-        
-        # Format symbols and files for inclusion in prompts
-        symbols_summary = "\n".join([
-            f"- `{s['symbol_name']}` ({s['chunk_type']} in `{s['file_path']}`)"
-            for s in symbols[:50]
-        ])
+        pattern = metadata.get("detected_pattern", "")
+        api_endpoints = metadata.get("api_endpoints") or endpoints_from_symbols(symbols)
+
+        symbols_summary = format_symbols_rich(symbols, 50)
         files_summary = "\n".join([f"- `{f}`" for f in files[:50]])
+        endpoints_summary = "\n".join([
+            f"- `{e.get('method', 'GET')}` handler `{e.get('handler', '')}` in `{e.get('file', '')}`"
+            for e in api_endpoints[:30]
+        ]) or "No HTTP endpoints detected."
 
         docs = []
+        ctx = {
+            "summary": summary, "architecture": architecture,
+            "files": files, "symbols": symbols, "metadata": metadata,
+            "pattern": pattern, "api_endpoints": api_endpoints,
+        }
 
-        # List of document configs (type, title, prompt template, fallback function)
         doc_configs = [
-            {
-                "doc_type": "README",
-                "title": "README.md",
-                "prompt": (
-                    "You are a Technical Writer. Write a professional README.md for this repository.\n"
-                    "Tech Stack Details: {summary}\n"
-                    "Architectural Review: {architecture}\n"
-                    "Files in Repository:\n{files}\n"
-                    "AST Symbols Extracted:\n{symbols}\n"
-                    "Requirements:\n"
-                    "- Use Markdown formatting.\n"
-                    "- Reference actual files and AST symbols.\n"
-                    "- Include a project introduction, setup instructions, and repository layout."
-                ),
-                "fallback": self._generate_readme_fallback
-            },
-            {
-                "doc_type": "PROJECT_OVERVIEW",
-                "title": "Project Overview",
-                "prompt": (
-                    "You are a Product Architect. Write a Project Overview outlining the goals, scope, and technical stacks.\n"
-                    "Tech Stack Details: {summary}\n"
-                    "Architecture: {architecture}\n"
-                    "Files List:\n{files}\n"
-                    "Describe the key responsibilities of the main directories."
-                ),
-                "fallback": self._generate_overview_fallback
-            },
-            {
-                "doc_type": "INSTALLATION",
-                "title": "Installation Guide",
-                "prompt": (
-                    "You are a DevOps Engineer. Write a step-by-step Installation Guide.\n"
-                    "Repository Configuration Details: {summary}\n"
-                    "Files List:\n{files}\n"
-                    "Provide explicit install commands, prerequisite setups, dependency setups, and how to configure environment variables."
-                ),
-                "fallback": self._generate_installation_fallback
-            },
-            {
-                "doc_type": "USAGE",
-                "title": "Usage Guide",
-                "prompt": (
-                    "You are a Technical Writer. Write a Usage Guide showing how to use this repository.\n"
-                    "Summary: {summary}\n"
-                    "AST Symbols:\n{symbols}\n"
-                    "Provide code examples illustrating the invocation of main classes and functions."
-                ),
-                "fallback": self._generate_usage_fallback
-            },
-            {
-                "doc_type": "API_DOCUMENTATION",
-                "title": "API Documentation",
-                "prompt": (
-                    "You are an API Architect. Write comprehensive API Documentation listing classes, functions, and parameters.\n"
-                    "AST Symbols:\n{symbols}\n"
-                    "Explain the usage, parameters, and return types of the key classes and methods."
-                ),
-                "fallback": self._generate_api_fallback
-            },
-            {
-                "doc_type": "DEVELOPER_ONBOARDING",
-                "title": "Developer Onboarding Guide",
-                "prompt": (
-                    "You are a Lead Software Engineer. Write a Developer Onboarding Guide.\n"
-                    "Files:\n{files}\n"
-                    "AST Symbols:\n{symbols}\n"
-                    "Explain code entrypoints, testing frameworks, and contributing steps."
-                ),
-                "fallback": self._generate_onboarding_fallback
-            }
+            {"doc_type": "README", "title": "README.md",
+             "prompt": "Write README.md.\nSummary: {summary}\nArchitecture: {architecture}\nFiles:\n{files}\nSymbols:\n{symbols}\nEndpoints:\n{endpoints}",
+             "fallback": self._generate_readme_fallback},
+            {"doc_type": "PROJECT_OVERVIEW", "title": "Project Overview",
+             "prompt": "Write Project Overview.\nSummary: {summary}\nArchitecture: {architecture}\nPattern: {pattern}\nFiles:\n{files}",
+             "fallback": self._generate_overview_fallback},
+            {"doc_type": "INSTALLATION", "title": "Installation Guide",
+             "prompt": "Write Installation Guide.\nSummary: {summary}\nFiles:\n{files}",
+             "fallback": self._generate_installation_fallback},
+            {"doc_type": "USAGE", "title": "Usage Guide",
+             "prompt": "Write Usage Guide.\nSummary: {summary}\nSymbols:\n{symbols}",
+             "fallback": self._generate_usage_fallback},
+            {"doc_type": "API_DOCUMENTATION", "title": "API Documentation",
+             "prompt": "Write API Documentation for classes/functions.\nSymbols:\n{symbols}\nEndpoints:\n{endpoints}",
+             "fallback": self._generate_api_fallback},
+            {"doc_type": "DEVELOPER_ONBOARDING", "title": "Developer Onboarding Guide",
+             "prompt": "Write Developer Onboarding.\nFiles:\n{files}\nSymbols:\n{symbols}",
+             "fallback": self._generate_onboarding_fallback},
         ]
 
         for config in doc_configs:
             content = ""
-            if self.llm:
+            if self.use_llm:
                 try:
                     prompt = ChatPromptTemplate.from_template(config["prompt"])
-                    chain = prompt | self.llm
-                    content = chain.invoke({
-                        "summary": summary,
-                        "architecture": architecture,
-                        "files": files_summary,
-                        "symbols": symbols_summary
-                    }).content
+                    variables = {
+                        "summary": summary, "architecture": architecture,
+                        "files": files_summary, "symbols": symbols_summary,
+                        "pattern": pattern, "endpoints": endpoints_summary,
+                    }
+                    if self.llm:
+                        content = (prompt | self.llm).invoke(variables).content
+                    else:
+                        content = invoke_prompt_template(prompt, variables)
                 except Exception as e:
                     logger.error(f"Failed to generate {config['doc_type']} via LLM: {str(e)}")
-                    content = config["fallback"](summary, architecture, files, symbols)
+                    content = config["fallback"](ctx)
             else:
-                content = config["fallback"](summary, architecture, files, symbols)
+                content = config["fallback"](ctx)
 
-            docs.append({
-                "doc_type": config["doc_type"],
-                "title": config["title"],
-                "content": content
-            })
-
+            docs.append({"doc_type": config["doc_type"], "title": config["title"], "content": content})
         return docs
 
-    def _generate_readme_fallback(self, summary: str, architecture: str, files: list, symbols: list) -> str:
-        symbol_list = "\n".join([f"- `{s['symbol_name']}` ({s['chunk_type']} in `{s['file_path']}`)" for s in symbols[:15]])
-        file_list = "\n".join([f"- `{f}`" for f in files[:15]])
+    def _generate_readme_fallback(self, ctx: Dict[str, Any]) -> str:
+        metadata, files, symbols = ctx["metadata"], ctx["files"], ctx["symbols"]
+        stack = detect_stack(files, metadata)
+        pkg = detect_package_manager(files)
+        dirs = top_level_dirs(files, 6)
+        entry = stack["entry_files"][0] if stack["entry_files"] else (files[0] if files else "main.py")
+        run_cmd = get_run_command(stack, pkg, stack["entry_files"])
+        lang_section = language_breakdown(metadata)
+        dir_list = "\n".join([f"- `{d}/`" for d in dirs]) or "- (flat layout)"
+
         return (
             f"# README\n\n"
-            f"Welcome to the repository project. This documentation is automatically generated by RepoMind.\n\n"
-            f"## Project Summary\n"
-            f"{summary}\n\n"
-            f"## Core Files\n"
-            f"{file_list}\n\n"
-            f"## Key AST Symbols & Entrypoints\n"
-            f"{symbol_list}\n\n"
-            f"## Quick Start\n"
-            f"```bash\n"
-            f"# Install dependencies\n"
-            f"pip install -r requirements.txt\n"
-            f"# Run the codebase\n"
-            f"python -m src\n"
-            f"```\n"
+            f"Auto-generated by RepoMind from static analysis of this repository.\n\n"
+            f"## Project Summary\n{ctx['summary']}\n\n"
+            f"## Tech Stack\n{lang_section}\n\n"
+            f"## Repository Layout\n{dir_list}\n\n"
+            f"## Entry Point\nPrimary entry: `{entry}`\n\n"
+            f"## Quick Start\n```bash\n"
+            f"{pkg['install']}\n"
+            f"{run_cmd}\n```\n\n"
+            f"## Generated Documentation\n"
+            f"- Project Overview, Installation Guide, Usage Guide\n"
+            f"- API Documentation, API Reference Guide, Developer Onboarding\n"
+            f"- 8 architecture diagrams in the Diagram Viewer\n"
         )
 
-    def _generate_overview_fallback(self, summary: str, architecture: str, files: list, symbols: list) -> str:
-        pattern = "Layered Architecture" if any("service" in f or "model" in f for f in files) else "Standard Layout"
+    def _generate_overview_fallback(self, ctx: Dict[str, Any]) -> str:
+        metadata, files = ctx["metadata"], ctx["files"]
+        pattern = ctx.get("pattern") or ("Layered Architecture" if any("service" in f or "model" in f for f in files) else "Standard Layout")
+        stack = detect_stack(files, metadata)
+        backend = ", ".join(stack["backend_tech"]) or "Backend"
+        frontend = ", ".join(stack["frontend_tech"]) or "None detected"
+
         return (
             f"# Project Overview\n\n"
             f"## Executive Summary\n"
-            f"This project comprises {len(files)} files structured under a {pattern} pattern.\n\n"
-            f"## Architecture Review\n"
-            f"{architecture}\n\n"
-            f"## Technical Stack Detail\n"
-            f"{summary}\n"
+            f"This repository contains **{len(files)} files** organized as **{pattern}**.\n\n"
+            f"## Architecture Review\n{ctx['architecture']}\n\n"
+            f"## Stack\n- **Backend**: {backend}\n- **Frontend**: {frontend}\n"
+            f"- **Database**: {', '.join(stack['db_tech']) or 'Not detected'}\n"
+            f"- **Docker**: {'Yes' if stack['has_docker'] else 'No'}\n\n"
+            f"## Directory Responsibilities\n{dir_responsibilities_table(files)}\n\n"
+            f"## Key Modules\n"
+            + "\n".join([f"- `{f}`" for f in (stack["entry_files"] + stack["api_files"] + stack["service_files"])[:10]])
+            + "\n"
         )
 
-    def _generate_installation_fallback(self, summary: str, architecture: str, files: list, symbols: list) -> str:
-        pkg_file = "requirements.txt"
-        if any("package.json" in f for f in files):
-            pkg_file = "package.json"
-        elif any("go.mod" in f for f in files):
-            pkg_file = "go.mod"
+    def _generate_installation_fallback(self, ctx: Dict[str, Any]) -> str:
+        metadata, files = ctx["metadata"], ctx["files"]
+        stack = detect_stack(files, metadata)
+        pkg = detect_package_manager(files)
+        langs = ", ".join(metadata.get("languages", {}).keys()) or "See repository"
+
+        docker_section = ""
+        if stack["has_docker"]:
+            docker_section = (
+                "\n## Docker\n```bash\n"
+                "docker compose up --build\n```\n"
+            )
+
+        env_section = ""
+        if any(".env.example" in f.lower() or ".env.sample" in f.lower() for f in files):
+            env_section = "\nCopy `.env.example` to `.env` and configure required variables.\n"
 
         return (
             f"# Installation Guide\n\n"
-            f"Follow these instructions to set up the codebase locally.\n\n"
             f"## Prerequisites\n"
-            f"Verify your workspace has appropriate runtimes configured. Detected build files: `{pkg_file}`.\n\n"
+            f"- Languages detected: {langs}\n"
+            f"- Package manifest: `{pkg['file'] or 'none'}`\n\n"
             f"## Step-by-Step Installation\n"
-            f"1. **Clone the repository**:\n"
-            f"   ```bash\n"
-            f"   git clone <repository_url>\n"
-            f"   cd <repository_folder>\n"
-            f"   ```\n"
-            f"2. **Install dependencies**:\n"
-            f"   ```bash\n"
-            f"   # Installing via standard setup file:\n"
-            f"   pip install -r requirements.txt || npm install\n"
-            f"   ```\n"
-            f"3. **Environment Setup**:\n"
-            f"   Create a `.env` file in the root directory.\n"
+            f"1. Clone the repository\n"
+            f"2. Install dependencies:\n```bash\n{pkg['install']}\n```\n"
+            f"{env_section}{docker_section}"
         )
 
-    def _generate_usage_fallback(self, summary: str, architecture: str, files: list, symbols: list) -> str:
-        funcs = [s for s in symbols if s["chunk_type"] == "function"]
-        usage_example = ""
-        if funcs:
-            func = funcs[0]
-            module_name = func["file_path"].replace(".py", "").replace("/", ".").replace("\\", ".")
-            if module_name.startswith("src."):
-                module_name = module_name[4:]
-            usage_example = (
-                f"### Code Execution Example\n"
-                f"Import and run the parsed function from your Python script:\n"
-                f"```python\n"
-                f"from {module_name} import {func['symbol_name']}\n\n"
-                f"# Invoke function\n"
-                f"result = {func['symbol_name']}()\n"
-                f"print(result)\n"
-                f"```\n"
+    def _generate_usage_fallback(self, ctx: Dict[str, Any]) -> str:
+        metadata, files, symbols = ctx["metadata"], ctx["files"], ctx["symbols"]
+        stack = detect_stack(files, metadata)
+        pkg = detect_package_manager(files)
+        run_cmd = get_run_command(stack, pkg, stack["entry_files"])
+        api_eps = [s for s in symbols if s.get("chunk_type") == "api_endpoint"]
+        funcs = [s for s in symbols if s.get("chunk_type") == "function"]
+
+        examples = [f"## Run the Application\n```bash\n{run_cmd}\n```\n"]
+
+        if api_eps:
+            ep = api_eps[0]
+            method = "GET"
+            for dec in ep.get("decorators") or []:
+                for m in ("get", "post", "put", "delete"):
+                    if m in dec.lower():
+                        method = m.upper()
+            examples.append(
+                f"## API Usage\nCall `{ep['symbol_name']}` ({method}) defined in `{ep['file_path']}`.\n"
             )
+        elif funcs:
+            fn = funcs[0]
+            module = fn["file_path"].replace(".py", "").replace("/", ".").replace("\\", ".")
+            examples.append(
+                f"## Code Example\n```python\nfrom {module} import {fn['symbol_name']}\n\n"
+                f"result = {fn['symbol_name']}()\nprint(result)\n```\n"
+            )
+
+        return f"# Usage Guide\n\n" + "\n".join(examples)
+
+    def _generate_api_fallback(self, ctx: Dict[str, Any]) -> str:
+        symbols = ctx["symbols"]
+        api_endpoints = ctx.get("api_endpoints") or endpoints_from_symbols(symbols)
+        classes = [s for s in symbols if s.get("chunk_type") == "class"]
+        funcs = [s for s in symbols if s.get("chunk_type") in ("function", "api_endpoint")]
+
+        lines = ["# API Documentation\n\n## HTTP Endpoints\n"]
+        if api_endpoints:
+            for ep in api_endpoints[:20]:
+                lines.append(f"### `{ep.get('method', 'GET')}` `{ep.get('handler', ep.get('route', ''))}`")
+                lines.append(f"- **File**: `{ep.get('file', '')}`\n")
         else:
-            usage_example = (
-                f"### CLI / Command Invocation\n"
-                f"Execute the main module script from your terminal:\n"
-                f"```bash\n"
-                f"python -m src.sample\n"
-                f"```\n"
-            )
+            lines.append("No HTTP route handlers detected.\n")
 
-        return (
-            f"# Usage Guide\n\n"
-            f"## Usage Instructions\n"
-            f"The codebase exposes core functionality via AST symbols. Below are invocation patterns:\n\n"
-            f"{usage_example}\n"
-        )
-
-    def _generate_api_fallback(self, summary: str, architecture: str, files: list, symbols: list) -> str:
-        classes = [s for s in symbols if s["chunk_type"] == "class"]
-        funcs = [s for s in symbols if s["chunk_type"] in ["function", "api_endpoint"]]
-        
-        lines = ["# API Reference Documentation\n\n## Scanned API / AST Constructs\n"]
-        
         if classes:
-            lines.append("### Classes\n")
-            for c in classes[:5]:
-                lines.append(f"#### class `{c['symbol_name']}`\n")
-                lines.append(f"- **Defined in**: `{c['file_path']}`\n")
-                lines.append("- **Description**: Scanned class module definition.\n\n")
+            lines.append("\n## Classes\n")
+            by_file: Dict[str, List] = {}
+            for c in classes:
+                by_file.setdefault(c["file_path"], []).append(c)
+            for fp, cls_list in list(by_file.items())[:8]:
+                lines.append(f"### `{fp}`\n")
+                for c in cls_list[:5]:
+                    lines.append(f"- **class `{c['symbol_name']}`**")
+                    if c.get("extends"):
+                        lines.append(f"  - extends: {', '.join(c['extends'])}")
+                lines.append("")
 
-        if funcs:
-            lines.append("### Functions & Routes\n")
-            for f in funcs[:10]:
-                lines.append(f"#### function `{f['symbol_name']}`\n")
-                lines.append(f"- **Defined in**: `{f['file_path']}`\n")
-                lines.append("- **Description**: Scanned callable function.\n\n")
-
-        if not classes and not funcs:
-            lines.append("No classes or functions found during static analysis.\n")
+        if funcs and not api_endpoints:
+            lines.append("\n## Functions\n")
+            for f in funcs[:15]:
+                tag = "endpoint" if f.get("chunk_type") == "api_endpoint" else "function"
+                dec = f", decorators: {', '.join(f['decorators'][:2])}" if f.get("decorators") else ""
+                lines.append(f"- `{f['symbol_name']}` ({tag} in `{f['file_path']}`{dec})")
 
         return "\n".join(lines)
 
-    def _generate_onboarding_fallback(self, summary: str, architecture: str, files: list, symbols: list) -> str:
-        main_entry = "README.md"
-        python_files = [f for f in files if f.endswith(".py")]
-        if python_files:
-            main_entry = python_files[0]
-            
+    def _generate_onboarding_fallback(self, ctx: Dict[str, Any]) -> str:
+        metadata, files, symbols = ctx["metadata"], ctx["files"], ctx["symbols"]
+        stack = detect_stack(files, metadata)
+        pkg = detect_package_manager(files)
+        entry = stack["entry_files"][0] if stack["entry_files"] else "See file tree"
+        tests = stack["test_files"][:5] or [f for f in files if "test" in f.lower()][:5]
+        pattern = ctx.get("pattern") or "Modular layout"
+
         return (
             f"# Developer Onboarding Guide\n\n"
-            f"## Getting Started as a Contributor\n"
-            f"Welcome to the developer team! Here is the layout map of the project to help you onboard.\n\n"
-            f"## System Entrypoints\n"
-            f"- **Primary Code Entrypoint**: `{main_entry}`\n"
-            f"- **Key Architecture Pattern**: Clean modular layout.\n\n"
-            f"## Running Tests\n"
-            f"Ensure tests are validated before making a pull request:\n"
-            f"```bash\n"
-            f"# Run tests using pytest (or equivalent framework)\n"
-            f"pytest || npm test\n"
-            f"```\n"
+            f"## Architecture Pattern\n{pattern}\n\n"
+            f"## Start Here\n"
+            f"1. Read **Project Overview** and **README.md**\n"
+            f"2. Entry point: `{entry}`\n"
+            f"3. Explore diagrams in the Diagram Viewer (Architecture, Dependencies, API Map)\n\n"
+            f"## Directory Map\n{dir_responsibilities_table(files)}\n\n"
+            f"## Running Tests\n```bash\n{pkg['test']}\n```\n\n"
+            f"## Key Files to Review\n"
+            + "\n".join([f"- `{f}`" for f in (stack["entry_files"] + stack["api_files"] + tests)[:12]])
+            + "\n"
         )

@@ -1,15 +1,13 @@
 from typing import Dict, Any, List
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import ChatOpenAI
 from app.core.config import settings
 from app.core.logging import logger
+from app.services.chat_llm import has_chat_provider, invoke_prompt_template
 
 class ArchitectureAgent:
-    def __init__(self):
-        if settings.OPENAI_API_KEY:
-            self.llm = ChatOpenAI(model=settings.LLM_MODEL, temperature=0.1)
-        else:
-            self.llm = None
+    def __init__(self, llm=None):
+        self.llm = llm
+        self.use_llm = llm is not None or has_chat_provider()
 
     def analyze(self, summary: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -19,7 +17,7 @@ class ArchitectureAgent:
         
         file_tree = metadata.get("file_list", [])
         
-        if self.llm:
+        if self.use_llm:
             try:
                 prompt = ChatPromptTemplate.from_template(
                     "You are a Principal Software Architect.\n"
@@ -32,12 +30,14 @@ class ArchitectureAgent:
                     "3. Data Flow between layers\n"
                     "4. Relationship between core folders/packages."
                 )
-                chain = prompt | self.llm
-                response = chain.invoke({
+                variables = {
                     "summary": summary,
-                    "file_tree": str(file_tree[:200])  # Cap tree to avoid LLM context overflow
-                })
-                arch_review = response.content
+                    "file_tree": str(file_tree[:200])
+                }
+                if self.llm:
+                    arch_review = (prompt | self.llm).invoke(variables).content
+                else:
+                    arch_review = invoke_prompt_template(prompt, variables)
             except Exception as e:
                 logger.error(f"LLM call failed in ArchitectureAgent: {str(e)}")
                 arch_review = self._fallback_review(file_tree)

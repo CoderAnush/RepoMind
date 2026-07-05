@@ -167,7 +167,7 @@ export default function RepoReviewPage() {
             <h4 className="text-xs font-bold text-zinc-400 uppercase tracking-wide">Overall Health Score</h4>
             <div className="flex items-baseline gap-2 mt-4">
               <span className="text-4xl font-extrabold text-violet-400 font-mono">
-                {review.overall_score}%
+                {review.overall_score.toFixed(1)}%
               </span>
               <span className="text-xs text-zinc-500 font-medium font-sans">calculated index</span>
             </div>
@@ -179,6 +179,9 @@ export default function RepoReviewPage() {
                 style={{ width: `${review.overall_score}%` }}
               />
             </div>
+            <p className="text-[10px] text-zinc-500 mt-2">
+              Overall = average of Security, Performance, Quality, and Architecture agent scores.
+            </p>
           </div>
         </div>
 
@@ -189,7 +192,7 @@ export default function RepoReviewPage() {
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={chartData} layout="vertical" margin={{ top: 0, right: 10, left: -20, bottom: 0 }}>
                 <XAxis type="number" domain={[0, 100]} hide />
-                <YAxis dataKey="name" type="category" stroke="#71717a" fontSize={11} tickLine={false} axisLine={false} />
+                <YAxis dataKey="name" type="category" stroke="#71717a" fontSize={11} tickLine={false} axisLine={false} width={90} />
                 <Tooltip
                   contentStyle={{ backgroundColor: '#09090b', borderColor: '#27272a', borderRadius: '8px' }}
                   itemStyle={{ fontSize: '11px' }}

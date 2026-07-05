@@ -27,8 +27,8 @@ export default function DashboardPage() {
     const completedRepos = repos.filter(r => r.status === 'COMPLETE');
     const totalFiles = completedRepos.reduce((acc, r) => acc + (r.metadata_info?.total_files || 0), 0);
     const totalLoc = completedRepos.reduce((acc, r) => acc + (r.metadata_info?.total_loc || 0), 0);
-    const docsCount = completedRepos.length * 6; // Seeded docs per repo
-    const diagramsCount = completedRepos.length * 4; // Seeded diagrams per repo
+    const docsCount = completedRepos.length * 7;
+    const diagramsCount = completedRepos.length * 8; // Seeded diagrams per repo
 
     return {
       totalRepos,
@@ -375,15 +375,19 @@ export default function DashboardPage() {
                       </td>
                       <td className="px-5 py-4 font-mono text-[10px] text-zinc-500">{repo.branch}</td>
                       <td className="px-5 py-4">
-                        {repo.status === 'COMPLETE' ? (
-                          <span className="badge-purple font-bold">100 / 100</span>
+                        {repo.status === 'COMPLETE' && repo.security_score != null ? (
+                          <span className="badge-purple font-bold">{repo.security_score.toFixed(1)} / 100</span>
+                        ) : repo.status === 'COMPLETE' ? (
+                          <span className="text-zinc-500 text-[10px]">Pending review</span>
                         ) : (
                           <span className="text-zinc-600">—</span>
                         )}
                       </td>
                       <td className="px-5 py-4">
-                        {repo.status === 'COMPLETE' ? (
-                          <span className="badge-cyan font-bold">95 / 100</span>
+                        {repo.status === 'COMPLETE' && repo.quality_score != null ? (
+                          <span className="badge-cyan font-bold">{repo.quality_score.toFixed(1)} / 100</span>
+                        ) : repo.status === 'COMPLETE' ? (
+                          <span className="text-zinc-500 text-[10px]">Pending review</span>
                         ) : (
                           <span className="text-zinc-600">—</span>
                         )}

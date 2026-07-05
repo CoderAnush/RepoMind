@@ -29,12 +29,15 @@ class ArchitectureVisualizer:
         def add_node(node_id: str, label: str, node_type: str, layer: str, properties: Dict[str, Any] = None):
             if node_id not in node_ids:
                 node_ids.add(node_id)
+                rank_map = {"frontend": 0, "backend": 1, "database": 2, "external": 3}
+                props = properties or {}
+                props.setdefault("rank", rank_map.get(layer, 1))
                 nodes.append({
                     "id": node_id,
                     "label": label,
                     "type": node_type,
                     "layer": layer,
-                    "properties": properties or {}
+                    "properties": props
                 })
 
         def add_edge(source: str, target: str, edge_type: str, label: str = ""):
@@ -52,8 +55,10 @@ class ArchitectureVisualizer:
         # ── 1. Create Core System Anchors ──────────────────────────────────────
         # Frontend, Central DB, and External API aggregates
         add_node("node_frontend", "React Frontend Client", "frontend", "frontend", {"desc": "Web application client interfaces"})
+        add_node("node_api_router", "API Router / Gateway", "route", "backend", {"desc": "Aggregated HTTP route handlers"})
         add_node("node_database", "PostgreSQL Database", "database", "database", {"desc": "System Relational Database Engine"})
         add_node("node_external_api", "External APIs Gateway", "external", "external", {"desc": "Third-party endpoints, LLMs (OpenAI, Anthropic), GitHub"})
+        add_edge("node_frontend", "node_api_router", "calls", "HTTP request")
 
         # Group chunks by file path
         file_map: Dict[str, List[CodeChunk]] = {}
@@ -61,6 +66,20 @@ class ArchitectureVisualizer:
             if chunk.file_path not in file_map:
                 file_map[chunk.file_path] = []
             file_map[chunk.file_path].append(chunk)
+
+        # Cap to top files by chunk count to reduce graph density
+        MAX_FILES = 40
+        MAX_ROUTES = 20
+        MAX_SERVICES = 15
+        sorted_files = sorted(
+            file_map.items(),
+            key=lambda item: len(item[1]),
+            reverse=True,
+        )[:MAX_FILES]
+        file_map = dict(sorted_files)
+
+        route_candidates: List[Tuple[str, str, str, str, Dict[str, Any]]] = []
+        service_candidates: List[Tuple[str, str, str, Dict[str, Any]]] = []
 
         # Map import/module strings to matching file paths
         # E.g., 'app.services.ingestion' -> 'app/services/ingestion.py'
@@ -108,15 +127,17 @@ class ArchitectureVisualizer:
                     (chunk.symbol_name and "service" in chunk.symbol_name.lower())
                 )
                 if is_service and chunk.chunk_type in ["class", "function"]:
-                    service_id = f"service_{norm_path}_{chunk.symbol_name}"
-                    add_node(service_id, chunk.symbol_name or "Service", "service", layer, {
-                        "file_path": norm_path,
-                        "definition": chunk.content[:200]
-                    })
-                    add_edge(file_node_id, service_id, "contains", "Defines service")
+                    service_candidates.append((
+                        f"service_{norm_path}_{chunk.symbol_name}",
+                        chunk.symbol_name or "Service",
+                        file_node_id,
+                        {
+                            "file_path": norm_path,
+                            "definition": chunk.content[:200],
+                        },
+                    ))
 
                 # ── B. API ROUTES ──
-                # AST tagged api_endpoint, or route decorators
                 is_route = (
                     chunk.chunk_type == "api_endpoint" or
                     (chunk.dependencies and any("route" in d.lower() for d in chunk.dependencies)) or
@@ -124,11 +145,9 @@ class ArchitectureVisualizer:
                 )
                 if is_route and chunk.symbol_name:
                     route_id = f"route_{norm_path}_{chunk.symbol_name}"
-                    route_label = f"API Endpoint: {chunk.symbol_name}"
-                    
-                    # Try parsing route method/path from decorators
                     method = "GET"
                     path_str = ""
+                    route_label = chunk.symbol_name
                     for line in chunk.content.splitlines():
                         if "@router." in line or "@app." in line:
                             match = re.search(r'\.(get|post|put|delete|patch)\(\s*["\']([^"\']+)["\']', line)
@@ -138,15 +157,18 @@ class ArchitectureVisualizer:
                                 route_label = f"{method} {path_str}"
                                 break
 
-                    add_node(route_id, route_label, "route", "backend", {
-                        "method": method,
-                        "path": path_str,
-                        "file_path": norm_path,
-                        "symbol": chunk.symbol_name
-                    })
-                    add_edge(file_node_id, route_id, "contains", "Defines route")
-                    # Connect frontend to api routes
-                    add_edge("node_frontend", route_id, "calls", "API request")
+                    route_candidates.append((
+                        route_id,
+                        route_label,
+                        file_node_id,
+                        method,
+                        {
+                            "method": method,
+                            "path": path_str,
+                            "file_path": norm_path,
+                            "symbol": chunk.symbol_name,
+                        },
+                    ))
 
                 # ── C. DATABASE MODELS ──
                 # Inherits from Base, or Column() declarations
@@ -184,6 +206,17 @@ class ArchitectureVisualizer:
                             clean_matched_path = matched_path.replace('\\', '/')
                             target_file_id = f"file_{clean_matched_path}"
                             add_edge(file_node_id, target_file_id, "imports", "Imports")
+
+        # Add capped service nodes
+        for service_id, label, file_node_id, props in service_candidates[:MAX_SERVICES]:
+            add_node(service_id, label, "service", "backend", props)
+            add_edge(file_node_id, service_id, "contains", "Defines service")
+
+        # Add capped route nodes via router gateway (avoids star topology from frontend)
+        for route_id, route_label, file_node_id, _method, props in route_candidates[:MAX_ROUTES]:
+            add_node(route_id, route_label, "route", "backend", props)
+            add_edge(file_node_id, route_id, "contains", "Defines route")
+            add_edge("node_api_router", route_id, "routes_to", "Route")
 
         # ── 4. Save and return graph ──────────────────────────────────────────
         graph_json = {
