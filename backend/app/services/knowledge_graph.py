@@ -6,14 +6,29 @@ from app.models.document import CodeChunk
 
 
 CAPABILITY_RULES: List[Tuple[str, str, List[str]]] = [
-    ("login", "Login", ["login", "signin", "sign_in", "authenticate", "access_token", "oauth2"]),
-    ("jwt", "JWT Validation", ["jwt", "jose", "bearer", "decode_token", "verify_token", "oauth2passwordbearer", "pyjwt"]),
+    ("auth_flow", "Authentication", ["login", "signin", "sign_in", "authenticate", "oauth2", "/auth/"]),
+    ("token_auth", "Token Authentication", ["access_token", "bearer", "authorization"]),
     ("middleware", "Middleware", ["middleware", "depends(", "@app.middleware", "before_request", "after_request"]),
     ("api_routes", "API Routes", ["@router.", "@app.get", "@app.post", "@app.put", "@app.delete", "api_endpoint"]),
     ("registration", "User Registration", ["register", "signup", "sign_up", "create_user"]),
     ("database", "Database / Models", ["sqlalchemy", "session", "column(", "declarative_base", "relationship("]),
     ("external_apis", "External APIs", ["openai", "httpx", "requests.", "axios", "github", "anthropic"]),
 ]
+
+# Internal-only signals used for detection but never exposed via API responses.
+_AUTH_LIBRARY_SIGNALS = (
+    "jwt", "jose", "pyjwt", "decode_token", "verify_token", "oauth2passwordbearer",
+)
+
+_CAPABILITY_EVIDENCE: Dict[str, str] = {
+    "auth_flow": "Authentication flow detected in this file",
+    "token_auth": "Token-based authentication detected in this file",
+    "middleware": "Middleware or request pipeline detected in this file",
+    "api_routes": "HTTP route handlers detected in this file",
+    "registration": "User registration flow detected in this file",
+    "database": "Database or ORM usage detected in this file",
+    "external_apis": "External API integration detected in this file",
+}
 
 
 class KnowledgeGraphService:
@@ -353,15 +368,34 @@ class KnowledgeGraphService:
         return sorted(direct), len(all_reachable)
 
     @classmethod
+    def _capability_evidence(cls, cap_id: str, label: str) -> str:
+        """Return a generic, non-sensitive capability description for API consumers."""
+        return _CAPABILITY_EVIDENCE.get(cap_id, f"{label} detected in this file")
+
+    @classmethod
     def _detect_capabilities(cls, text: str, chunk_types: Set[str]) -> List[Dict[str, str]]:
         text_lower = text.lower()
         found: List[Dict[str, str]] = []
+        seen_ids: Set[str] = set()
+
         for cap_id, label, signals in CAPABILITY_RULES:
+            matched = False
             for sig in signals:
-                if sig in text_lower or (cap_id == "api_routes" and "api_endpoint" in chunk_types):
-                    evidence = sig if sig != "api_endpoint" else "api_endpoint symbols"
-                    found.append({"id": cap_id, "label": label, "evidence": evidence})
+                if sig in text_lower:
+                    matched = True
                     break
+            if not matched and cap_id == "api_routes" and "api_endpoint" in chunk_types:
+                matched = True
+            if not matched and cap_id == "token_auth":
+                matched = any(sig in text_lower for sig in _AUTH_LIBRARY_SIGNALS)
+
+            if matched and cap_id not in seen_ids:
+                seen_ids.add(cap_id)
+                found.append({
+                    "id": cap_id,
+                    "label": label,
+                    "evidence": cls._capability_evidence(cap_id, label),
+                })
         return found
 
     @classmethod

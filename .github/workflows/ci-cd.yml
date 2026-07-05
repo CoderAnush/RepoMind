@@ -46,6 +46,9 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:password@localhost:5432/repomind_test
           SECRET_KEY: TESTING_SECRET_KEY_JWT_TOKEN
+          APP_ENV: development
+          OPENAI_API_KEY: ""
+          QDRANT_URL: ""
         run: |
           cd backend
           python -m pytest -p no:warnings -v

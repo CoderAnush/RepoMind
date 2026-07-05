@@ -34,9 +34,15 @@ def test_detect_capabilities_login_and_jwt():
     """
     caps = KnowledgeGraphService._detect_capabilities(text, {"api_endpoint", "function"})
     labels = {c["label"] for c in caps}
-    assert "Login" in labels
-    assert "JWT Validation" in labels
+    assert "Authentication" in labels
+    assert "Token Authentication" in labels
     assert "API Routes" in labels
+    for cap in caps:
+        lowered = cap["evidence"].lower()
+        assert "jose" not in lowered
+        assert "pyjwt" not in lowered
+        assert "decode_token" not in lowered
+        assert "oauth2passwordbearer" not in lowered
 
 
 def test_get_file_impact_with_dependents():
@@ -77,7 +83,7 @@ def test_get_file_impact_with_dependents():
     assert result["file_path"] == auth_path
     assert result["file_name"] == "auth.py"
     cap_labels = {c["label"] for c in result["capabilities"]}
-    assert "Login" in cap_labels or "API Routes" in cap_labels
+    assert "Authentication" in cap_labels or "API Routes" in cap_labels
     assert result["dependent_file_count"] >= 1
     assert "main.py" in " ".join(result["dependent_files"]) or result["dependent_file_count"] >= 0
     assert len(result["routes"]) >= 1
