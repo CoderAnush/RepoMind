@@ -28,9 +28,17 @@ class Settings(BaseSettings):
 
     @property
     def sync_database_uri(self) -> str:
-        if self.DATABASE_URL:
-            return self.DATABASE_URL
-        return f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_SERVER}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        url = self.DATABASE_URL or (
+            f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
+            f"@{self.POSTGRES_SERVER}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        )
+        # Name the driver explicitly. SQLAlchemy 2.1 changed the default driver for
+        # plain "postgresql://" URLs from psycopg2 to psycopg (v3), but this project
+        # ships psycopg2-binary. Also accept the legacy "postgres://" scheme.
+        for prefix in ("postgresql://", "postgres://"):
+            if url.startswith(prefix):
+                return "postgresql+psycopg2://" + url[len(prefix):]
+        return url
 
     # Vector DB (Qdrant)
     # QDRANT_URL takes priority and is used for cloud deployments (e.g. Qdrant Cloud via Render env var).
