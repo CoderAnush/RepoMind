@@ -26,7 +26,7 @@ BASE_URL = "http://localhost/api/v1"
 UI_URL = "http://localhost"
 EMAIL = "demo@repomind.io"
 PASSWORD = "demouser123!"
-TEST_REPO = "https://github.com/CoderAnush/RepoMind"
+TEST_REPO = "https://github.com/anushramesh/RepoMind"
 INGEST_POLL_SEC = 15
 INGEST_TIMEOUT_SEC = 3600  # 60 min for self-ingest
 
