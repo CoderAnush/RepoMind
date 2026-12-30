@@ -99,11 +99,22 @@ def qdrant_health():
         if not collections_exist or not indexes_exist:
             health_status = "degraded"
 
-        return {
+        in_memory = svc.is_in_memory()
+        result = {
             "status": health_status,
+            "mode": "in_memory_fallback" if in_memory else "remote",
             "collections": collection_names,
             "payload_indexes": payload_indexes
         }
+        if in_memory:
+            # The configured Qdrant server was unreachable at startup, so vectors live in
+            # process memory and are lost on every restart. Do not report this as healthy.
+            result["status"] = "degraded"
+            result["warning"] = (
+                "Qdrant is unreachable; using an in-memory fallback. "
+                "Indexed data will not persist across restarts."
+            )
+        return result
     except Exception as e:
         logger.error(f"[Qdrant Health] Check failed: {e}")
         return {
