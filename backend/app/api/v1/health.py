@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
+from app.core import db_state
 from app.core.config import settings
 from app.core.logging import logger
 from app.core.database import get_db
@@ -57,7 +58,11 @@ def _diagnostics_auth(
 @router.get("/ping", tags=["Health"])
 def ping():
     """Lightweight liveness probe for frontend API discovery."""
-    return {"status": "ok", "service": settings.PROJECT_NAME}
+    return {
+        "status": "ok",
+        "service": settings.PROJECT_NAME,
+        "database": "ok" if db_state.ready else "unavailable",
+    }
 
 
 @router.get("/qdrant", tags=["Health"])
