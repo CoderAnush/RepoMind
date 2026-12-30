@@ -1,7 +1,7 @@
 # RepoMind Pre-Production Smoke Test Report
 
 **Generated:** 2026-07-05 04:35 UTC  
-**Test repository:** https://github.com/CoderAnush/RepoMind  
+**Test repository:** https://github.com/anushramesh/RepoMind  
 **Base URL:** http://localhost/api/v1  
 **Repo ID:** `2432ff96-756e-4ab3-93a0-2a15c3478150`
 

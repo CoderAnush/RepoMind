@@ -10,7 +10,7 @@ command -v docker-compose >/dev/null 2>&1 || { echo >&2 "docker-compose is requi
 
 # Clone repository (replace with your repo URL if different)
 if [ ! -d "RepoMind" ]; then
-  git clone https://github.com/CoderAnush/RepoMind.git
+  git clone https://github.com/anushramesh/RepoMind.git
   cd RepoMind
 else
   cd RepoMind
