@@ -161,9 +161,10 @@ class VectorDBService:
 
     def is_in_memory(self) -> bool:
         """Returns True if the client is running in-memory (no persistence)."""
-        return getattr(self.client, "_local", None) is not None or not (
-            settings.QDRANT_URL or settings.QDRANT_HOST != "localhost"
-        )
+        # QdrantClient delegates to a QdrantLocal engine for ":memory:" and to a
+        # QdrantRemote engine for any server, so the delegate's type is the source of truth.
+        # (Do not infer this from settings: a configured URL can still have fallen back.)
+        return type(getattr(self.client, "_client", None)).__name__ == "QdrantLocal"
 
     # ── Test Collection Utilities ─────────────────────────────────────────────
 
